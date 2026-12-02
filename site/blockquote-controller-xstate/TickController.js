@@ -1,1 +1,1 @@
-export{t as TickController}from"./assets/TickController-DgPWQsZZ.js";
+export{t as TickController}from"./assets/TickController-BiM3F-H6.js";
