@@ -122,8 +122,9 @@ new BlockquoteControllerXstate(this, {machine: userMachine, options: {input: {us
 
 Machines whose input accepts `undefined` (or that declare no input) can omit `options`.
 
-The actor is created in the constructor, so `snapshot`, `actor`, `send`, `trigger` and `can`
-are available before the host is connected. It is started on `hostConnected` and stopped on
+The actor is created in the constructor, so `snapshot`, `actor`, `send`, `trigger`, `can` and
+`check` are available before the host is connected (see *Machines whose input comes from a
+property*, below, for a controller created later). It is started on `hostConnected` and stopped on
 `hostDisconnected`; a new actor is created if the host is connected again. With
 `reconnect: 'restore'` it resumes the state the previous actor had (pending timers keep their
 deadlines); by default (`'restart'`) it starts from the initial state.
@@ -197,7 +198,7 @@ export class XstateCounter extends LitElement {
 }
 ```
 
-***`trigger` and `can`***
+***`trigger`, `can` and `check`***
 
 `trigger` sends typed events generated from `schemas.events`: `trigger.INC()`,
 `trigger.RENAME({label})`, like `send({type: 'RENAME', label})`. It has the same signatures as
@@ -210,9 +211,42 @@ actor, and the event would be lost; `controller.trigger` can be kept or destruct
 
 `can` (`ControllerCan`) has the same shape, is also a stable proxy, and returns
 `snapshot.can(event)` for the current actor: `can.INC()`, `can.RENAME({label})`. It is `false`
-when the transition function ignores the event (returns `undefined`) or the actor has finished
-(`'stopped'`, `'done'` or `'error'`). The machine still rejects invalid events: `can` only
-drives the UI.
+when the transition function ignores the event (returns `undefined`) or refuses it (returns
+`reject([...])`, below), or the actor has finished (`'stopped'`, `'done'` or `'error'`). The
+machine still rejects invalid events: `can` only drives the UI.
+
+`check` (`ControllerCheck`) has the same shape and returns `snapshot.check(event)` for the
+current actor, so the UI can say *why* an event would not be taken. A transition refuses an
+event with typed reasons by returning `reject([...])`, declared in `schemas.rejections`
+(xstate `6.0.0-beta.6`):
+
+```ts
+schemas: {
+  rejections: {'counter.max': types<{limit: number}>()},
+},
+// ...
+INC: ({context, guards, reject}) =>
+  guards.canIncrement({context})
+    ? {context: {counter: context.counter + 1}}
+    : reject([{type: 'counter.max', limit: 10}]),
+```
+
+```ts
+const result = controller.check.INC();
+// {status: 'accepted'}                      a transition would be taken (`can` is `true`)
+// {status: 'unhandled'}                     nothing handles it, or the actor has finished
+// {status: 'rejected' | 'partial', rejections: [{source, reasons}]}
+if (result.status === 'rejected') {
+  const [reason] = result.rejections[0].reasons; // {type: 'counter.max'; limit: number}
+}
+```
+
+Like `can`, `check` does not run the transition: no effects, no emitted events. `'partial'`
+means other parallel regions accept the event.
+
+Events named like the keys JavaScript reads on its own (`then`, `toJSON`, `toString`,
+`valueOf` and the other `Object.prototype` methods) are not on `trigger`, `can` and `check`:
+`await`, `JSON.stringify` or a string conversion would send them. Send them with `send`.
 
 ***Disconnect and reconnect: `restart` or `restore`***
 
@@ -271,7 +305,7 @@ When they are delivered:
 - Not when the host is disconnected (stopping the actor does not run `exit`), nor when an actor
   is restored with `reconnect: 'restore'` (`entry` does not run again): moving an element in the
   DOM dispatches nothing.
-- `can.X()` does not emit: it only evaluates the transition.
+- `can.X()` and `check.X()` do not emit: they only evaluate the transition.
 
 Listeners run synchronously, inside the `trigger` (or `send`) that caused the event:
 
@@ -318,6 +352,71 @@ async #onInput(ev: InputEvent) {
 Moving the request into the machine (an invoked `createAsyncLogic`) avoids the choice: the
 request belongs to the actor, and stopping the actor cancels it (its `AbortSignal` is aborted).
 With `'restore'` the new actor runs it again; with `'restart'` it is gone with the old session.
+
+***Machines whose input comes from a property***
+
+The controller creates its actor with `options` in its own constructor. A controller created in
+a class field runs before Lit applies the element's attributes and initial properties, so
+`this.userId` would still be its default value there. Reassigning `controller.options` before
+the host connects does not help either: the actor already exists and is started as it is.
+
+Create the controller in the first `willUpdate` instead. It runs before the first render, with
+the properties already set, and the actor starts right away because the host is connected.
+Until then `controller` is `undefined`, so code that can run earlier must check it.
+
+`input` only initializes an actor. When the property changes while the host is connected, tell
+the running actor with an event, and update `options` for the actor created on reconnection
+(`reconnect: 'restart'`; with `'restore'` the actor resumes and `input` is not read):
+
+```ts
+import {html, LitElement, type PropertyValues} from 'lit';
+import {property} from 'lit/decorators.js';
+import {setup, types} from 'xstate';
+
+const userMachine = setup({
+  schemas: {
+    input: types<{userId: string}>(),
+    context: types<{userId: string}>(),
+    events: {'user.changed': types<{userId: string}>()},
+  },
+}).createMachine({
+  context: ({input}) => ({userId: input.userId}),
+  on: {
+    'user.changed': ({event}) => ({context: {userId: event.userId}}),
+  },
+});
+
+class UserCard extends LitElement {
+  \@property({attribute: 'user-id'}) userId = '';
+
+  controller?: BlockquoteControllerXstate<typeof userMachine>;
+
+  override willUpdate(changed: PropertyValues<this>) {
+    const options = {input: {userId: this.userId}};
+    if (!this.controller) {
+      // First update: the actor starts with the properties already set
+      this.controller = new BlockquoteControllerXstate(this, {machine: userMachine, options});
+    } else if (changed.has('userId')) {
+      this.controller.trigger['user.changed']({userId: this.userId});
+      this.controller.options = options;
+    }
+  }
+
+  override render() {
+    return html`${this.controller?.snapshot.context.userId}`;
+  }
+}
+```
+
+The `else` matters: on the first update `changed.has('userId')` is also `true` when the value
+came from an attribute, and the new actor already has it. Sending the event from `willUpdate`
+does not cost a render: the new snapshot is rendered in the same update. If the machine loads
+data for the id, the handler can target the loading state instead, which stops the previous
+request and starts a new one.
+
+`firstUpdated` also works, but it runs after the first render: that render has no controller,
+and creating it requests a second one. `connectedCallback` (before `super.connectedCallback()`)
+renders once too, but runs on every connection, so it needs the same check.
 <hr>
 
 
@@ -340,6 +439,7 @@ With `'restore'` the new actor runs it again; with `'restart'` it is gone with t
 | `host`            |         | `THost`                                                   |                                                                                                                                                                                                                                     |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |                |
 | `trigger`         |         | `ControllerTrigger<TMachine>`                             |                                                                                                                                                                                                                                     | Typed event senders generated from \`schemas.events\`: \`trigger.INC()\`,&#xA;\`trigger\['feedback.update']\({ value })\`, like \`send({ type, ...payload })\`.&#xA;A stable proxy: it always sends to the current actor (a new one is created each time the&#xA;host is connected again), so it can be kept or destructured.&#xA;&#xA;Not \`actor.trigger\`, which is bound to one actor. With \`reconnect: 'restart'\`, for an event&#xA;that belongs to one session, such as the response to a request, read \`actor.trigger\` before&#xA;the \`await\`: if the host was disconnected meanwhile, the response is dropped instead of&#xA;reaching the new actor. With \`'restore'\` the session continues, so use \`trigger\`. |                |
 | `can`             |         | `ControllerCan<TMachine>`                                 |                                                                                                                                                                                                                                     | Typed \`snapshot.can(...)\` per event type, shaped like \`trigger\`:&#xA;\`can.INC()\`, \`can\['feedback.update']\({ value })\`.&#xA;\`false\` when the event would be ignored or the actor has finished (\`'stopped'\`, \`'done'\`&#xA;or \`'error'\`). Before the host connects, it answers for the initial state.&#xA;A stable proxy, like \`trigger\`: it always checks the current actor.                                                                                                                                                                                                                                                                                                                                   |                |
+| `check`           |         | `ControllerCheck<TMachine>`                               |                                                                                                                                                                                                                                     | Typed \`snapshot.check(...)\` per event type, shaped like \`trigger\`: \`check.INC()\`.&#xA;Says why an event would not be taken, without running it:&#xA;- \`{ status: 'accepted' }\`: a transition would be taken (\`can\` is \`true\`).&#xA;- \`{ status: 'unhandled' }\`: no transition handles it, or the actor has finished.&#xA;- \`{ status: 'rejected' \| 'partial', rejections }\`: a transition returned&#xA;  \`reject(\[...])\`; each rejection has its \`source\` state and its \`reasons\`, typed from&#xA;  \`schemas.rejections\`. \`'partial'\`: other parallel regions accept the event.&#xA;A stable proxy, like \`trigger\`: it always checks the current actor.                                            |                |
 | `on`              |         | `Actor<TMachine>['on']`                                   | `((type: string, handler: (event: EventObject) => void): Subscription => { const entry = {type, handler}; this.#emittedHandlers.add(entry); return { unsubscribe: () => { this.#emittedHandlers.delete(entry); }, }; }) as unknown` | Handles events the machine emits (\`enq.emit\`), like \`actor.on(type, handler)\`, with \`'\*'\` for&#xA;every event. Unlike \`actor.on\`, whose handlers are removed when the actor stops, the handler&#xA;keeps receiving events from the actors created when the host is connected again.                                                                                                                                                                                                                                                                                                                                                                                                                                     |                |
 | `actor`           |         | `Actor<TMachine>`                                         |                                                                                                                                                                                                                                     | The underlying ActorRef from XState. A new actor is created each time the host is&#xA;connected again, so do not keep a reference to it across connections.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |                |
 | `snapshot`        |         | `SnapshotFrom<TMachine>`                                  |                                                                                                                                                                                                                                     | The latest snapshot of the actor's state                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |                |
@@ -348,29 +448,31 @@ With `'restore'` the new actor runs it again; with `'restart'` it is gone with t
 
 ##### Methods
 
-| Name               | Privacy | Description                                                                                                                                                                     | Parameters                           | Return | Inherited From |
-| ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ------ | -------------- |
-| `send`             |         | Send an event to the actor service                                                                                                                                              | `ev: EventFrom<typeof this.machine>` | `void` |                |
-| `unsubscribe`      |         |                                                                                                                                                                                 |                                      | `void` |                |
-| `startService`     |         | Starts the actor. A new actor is created if the previous one is no longer active&#xA;(e.g. stopped when the host was disconnected), because stopped actors cannot be restarted. |                                      | `void` |                |
-| `stopService`      |         |                                                                                                                                                                                 |                                      | `void` |                |
-| `hostConnected`    |         |                                                                                                                                                                                 |                                      | `void` |                |
-| `hostDisconnected` |         |                                                                                                                                                                                 |                                      | `void` |                |
+| Name               | Privacy | Description                                                                                                                                                                                                                                                                                                                   | Parameters                           | Return | Inherited From |
+| ------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ------ | -------------- |
+| `send`             |         | Send an event to the actor service                                                                                                                                                                                                                                                                                            | `ev: EventFrom<typeof this.machine>` | `void` |                |
+| `unsubscribe`      |         |                                                                                                                                                                                                                                                                                                                               |                                      | `void` |                |
+| `startService`     |         | Starts the actor. A new actor is created if the previous one is no longer active&#xA;(e.g. stopped when the host was disconnected), because stopped actors cannot be restarted.&#xA;Called while connected, it does nothing if the actor is running, and starts a new one if it&#xA;has finished (\`'done'\` or \`'error'\`). |                                      | `void` |                |
+| `stopService`      |         | Stops the actor. Does nothing if it was not started, or was already stopped.                                                                                                                                                                                                                                                  |                                      | `void` |                |
+| `hostConnected`    |         |                                                                                                                                                                                                                                                                                                                               |                                      | `void` |                |
+| `hostDisconnected` |         |                                                                                                                                                                                                                                                                                                                               |                                      | `void` |                |
 
 <details><summary>Private API</summary>
 
 ##### Fields
 
-| Name                   | Privacy | Type                                                                         | Default                                                               | Description                                                                            | Inherited From |
-| ---------------------- | ------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | -------------- |
-| `#dispatchInit`        | private | `DispatchEmittedOptions \| undefined`                                        |                                                                       | \`dispatchEmitted\` resolved to an \`EventInit\`, or \`undefined\` when it is off.     |                |
-| `#emittedHandlers`     | private |                                                                              | `new Set<{ type: string; handler: (event: EventObject) => void; }>()` |                                                                                        |                |
-| `#emittedSubscription` | private | `Subscription \| undefined`                                                  |                                                                       |                                                                                        |                |
+| Name                   | Privacy | Type                                                                         | Default                                                               | Description                                                                                                                                                                                         | Inherited From |
+| ---------------------- | ------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `#dispatchInit`        | private | `DispatchEmittedOptions \| undefined`                                        |                                                                       | \`dispatchEmitted\` resolved to an \`EventInit\`, or \`undefined\` when it is off.                                                                                                                  |                |
+| `#emittedHandlers`     | private |                                                                              | `new Set<{ type: string; handler: (event: EventObject) => void; }>()` |                                                                                                                                                                                                     |                |
+| `#emittedSubscription` | private | `Subscription \| undefined`                                                  |                                                                       |                                                                                                                                                                                                     |                |
+| `#started`             | private | `boolean`                                                                    | `false`                                                               | Whether the current actor was started. Before \`start()\`, \`stop()\` would leave a snapshot that&#xA;still reads \`'active'\` on an actor that cannot start: \`stopService\` does nothing instead. |                |
+| `#disconnecting`       | private | `boolean`                                                                    | `false`                                                               | While \`hostDisconnected\` stops the actor: no update is requested for a leaving host.                                                                                                              |                |
 | `#persisted`           | private | `{
     machine: TMachine;
     snapshot: Snapshot<unknown>;
-  } \| undefined` |                                                                       | Persisted on disconnect with \`reconnect: 'restore'\`, with the machine it belongs to. |                |
-| `#onEmitted`           | private |                                                                              |                                                                       | Delivers an event emitted by the current actor to the DOM and to \`on\` handlers.      |                |
+  } \| undefined` |                                                                       | Persisted on disconnect with \`reconnect: 'restore'\`, with the machine it belongs to.                                                                                                              |                |
+| `#onEmitted`           | private |                                                                              |                                                                       | Delivers an event emitted by the current actor to the DOM and to \`on\` handlers.                                                                                                                   |                |
 
 ##### Methods
 
@@ -398,6 +500,7 @@ With `'restore'` the new actor runs it again; with `'restart'` it is gone with t
 | `js` | `BlockquoteControllerXstate`        | BlockquoteControllerXstate        | ./BlockquoteControllerXstate.js |         |
 | `js` | `BlockquoteControllerXstateOptions` | BlockquoteControllerXstateOptions | ./BlockquoteControllerXstate.js |         |
 | `js` | `ControllerCan`                     | ControllerCan                     | ./BlockquoteControllerXstate.js |         |
+| `js` | `ControllerCheck`                   | ControllerCheck                   | ./BlockquoteControllerXstate.js |         |
 | `js` | `ControllerTrigger`                 | ControllerTrigger                 | ./BlockquoteControllerXstate.js |         |
 | `js` | `DispatchEmittedOptions`            | DispatchEmittedOptions            | ./BlockquoteControllerXstate.js |         |
 | `js` | `EmittedEventMap`                   | EmittedEventMap                   | ./BlockquoteControllerXstate.js |         |

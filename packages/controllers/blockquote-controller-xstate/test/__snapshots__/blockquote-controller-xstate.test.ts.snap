@@ -34,6 +34,9 @@ exports[`BlockquoteControllerXstate > Default > Semantic Dom and a11y > SHADOW D
 <span>
   <slot>
   </slot>
+  <span class="limit">
+    Minimum: 0
+  </span>
   <span>
     The “Disabled counter” disables the counter for: 0
           milliseconds.

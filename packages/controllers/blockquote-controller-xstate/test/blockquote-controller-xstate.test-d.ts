@@ -1,7 +1,11 @@
 import {describe, it, expectTypeOf} from 'vitest';
 import {setup, types} from 'xstate';
 import type {ReactiveControllerHost} from 'lit';
-import {BlockquoteControllerXstate, type EmittedEventMap} from '../src/index.js';
+import {
+  BlockquoteControllerXstate,
+  type ControllerCheck,
+  type EmittedEventMap,
+} from '../src/index.js';
 
 declare const host: ReactiveControllerHost;
 
@@ -104,6 +108,71 @@ describe('BlockquoteControllerXstate trigger and can types', () => {
     can.INC({label: 'x'});
     // @ts-expect-error unknown event
     can.NOPE();
+  });
+});
+
+const rejectingMachine = setup({
+  schemas: {
+    events: {
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+      INC: types<void>(),
+      RENAME: types<{label: string}>(),
+    },
+    rejections: {
+      'count.max': types<{max: number}>(),
+    },
+  },
+}).createMachine({});
+
+describe('BlockquoteControllerXstate check types', () => {
+  const {check} = new BlockquoteControllerXstate(host, {machine: rejectingMachine});
+
+  it('exports the type of check', () => {
+    expectTypeOf(check).toEqualTypeOf<ControllerCheck<typeof rejectingMachine>>();
+  });
+
+  it('types check like trigger, with the rejection reasons from schemas.rejections', () => {
+    // @ts-expect-error `RENAME` requires a payload
+    check.RENAME();
+    // @ts-expect-error unknown event
+    check.NOPE();
+    const result = check.INC();
+    if (result.status === 'rejected') {
+      const [reason] = result.rejections[0].reasons;
+      expectTypeOf(reason.max).toEqualTypeOf<number>();
+      // @ts-expect-error unknown rejection type
+      void (reason.type === 'nope');
+    }
+  });
+});
+
+const reservedMachine = setup({
+  schemas: {
+    events: {
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+      toJSON: types<void>(),
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+      then: types<void>(),
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+      GO: types<void>(),
+      hasOwnProperty: types<{key: string}>(),
+    },
+  },
+}).createMachine({});
+
+describe('BlockquoteControllerXstate reserved event names', () => {
+  const controller = new BlockquoteControllerXstate(host, {machine: reservedMachine});
+
+  it('leaves the keys JavaScript reads on its own out of the proxies', () => {
+    controller.trigger.GO();
+    // @ts-expect-error not an event on the proxy: send it with `send`
+    controller.trigger.toJSON();
+    // @ts-expect-error not an event on the proxy: send it with `send`
+    controller.can.then();
+    // An `Object.prototype` method is not an event either: at runtime it is the plain method
+    // @ts-expect-error not an event on the proxy: send it with `send`
+    controller.trigger.hasOwnProperty({key: 'x'}); // eslint-disable-line no-prototype-builtins -- the key under test
+    controller.send({type: 'toJSON'});
   });
 });
 

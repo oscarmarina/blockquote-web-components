@@ -12,6 +12,7 @@ chai.use(chaiA11yAxe);
 
 interface XstateCounter extends LitElement {
   counterController: BlockquoteControllerXstate<AnyStateMachine>;
+  countdownController: {running: boolean};
 }
 
 describe('BlockquoteControllerXstate', () => {
@@ -205,6 +206,87 @@ describe('BlockquoteControllerXstate', () => {
 
       expect(controller.actor).toBe(actor);
       controller.hostDisconnected();
+    });
+
+    it('can connect after stopService was called before the first connection', () => {
+      const controller = new BlockquoteControllerXstate(createHost(), {machine});
+      const {actor} = controller;
+
+      controller.stopService();
+      controller.hostConnected();
+
+      expect(controller.actor).toBe(actor);
+      expect(controller.isActive).toBe(true);
+      controller.send({type: 'INC'});
+      expect(controller.snapshot.context.count).toBe(1);
+      controller.hostDisconnected();
+    });
+
+    it.each([
+      [
+        'done',
+        createMachine({
+          initial: 'idle',
+          states: {idle: {on: {go: {target: 'finished'}}}, finished: {type: 'final'}},
+        }),
+      ],
+      [
+        'error',
+        createMachine({
+          initial: 'idle',
+          states: {
+            idle: {
+              on: {
+                go: () => {
+                  throw new Error('boom');
+                },
+              },
+            },
+          },
+        }),
+      ],
+    ] as const)('starts a new actor when started again after %s', (status, finishingMachine) => {
+      const controller = new BlockquoteControllerXstate(createHost(), {
+        machine: finishingMachine,
+        onError: vi.fn(),
+      });
+      controller.hostConnected();
+      controller.send({type: 'go'});
+      expect(controller.snapshot.status).toBe(status);
+      const finished = controller.actor;
+
+      controller.startService();
+
+      expect(controller.actor).not.toBe(finished);
+      expect(controller.isActive).toBe(true);
+      expect(controller.snapshot.value).toBe('idle');
+      controller.hostDisconnected();
+    });
+
+    it('notifies the stopped snapshot on disconnect without requesting an update', () => {
+      const onSnapshot = vi.fn();
+      const host = createHost();
+      const controller = new BlockquoteControllerXstate(host, {machine, onSnapshot});
+
+      controller.hostConnected();
+      host.requestUpdate.mockClear();
+      controller.hostDisconnected();
+
+      expect(onSnapshot.mock.lastCall?.[0].status).toBe('stopped');
+      // Lit would still render the host that is leaving the DOM
+      expect(host.requestUpdate).not.toHaveBeenCalled();
+    });
+
+    it('requests an update when stopped while connected', () => {
+      const host = createHost();
+      const controller = new BlockquoteControllerXstate(host, {machine});
+
+      controller.hostConnected();
+      host.requestUpdate.mockClear();
+      controller.stopService();
+
+      expect(controller.snapshot.status).toBe('stopped');
+      expect(host.requestUpdate).toHaveBeenCalledTimes(1);
     });
 
     it('creates a new actor when the host is reconnected', () => {
@@ -416,7 +498,7 @@ describe('BlockquoteControllerXstate', () => {
       controller.hostDisconnected();
     });
 
-    it.each(['trigger', 'can'] as const)(
+    it.each(['trigger', 'can', 'check'] as const)(
       '%s is not a thenable and ignores symbol keys',
       async (key) => {
         const proxy = new BlockquoteControllerXstate(createHost(), {machine})[key];
@@ -426,6 +508,157 @@ describe('BlockquoteControllerXstate', () => {
         await expect(Promise.resolve(proxy)).resolves.toBe(proxy);
       }
     );
+  });
+
+  describe('trigger, can and check: keys and spawned actors', () => {
+    const createHost = () => ({
+      addController: vi.fn(),
+      removeController: vi.fn(),
+      requestUpdate: vi.fn(),
+      updateComplete: Promise.resolve(true),
+    });
+
+    it.each(['trigger', 'can', 'check'] as const)(
+      '%s sends no event when JavaScript serializes or converts it',
+      (key) => {
+        const seen: string[] = [];
+        const anyEventMachine = createMachine({
+          on: {
+            '*': ({event}) => {
+              seen.push(event.type);
+              return {};
+            },
+          },
+        });
+        const controller = new BlockquoteControllerXstate(createHost(), {machine: anyEventMachine});
+        controller.hostConnected();
+        const proxy = controller[key] as Record<string, unknown>;
+
+        expect(proxy.toJSON).toBeUndefined();
+        for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+          expect(proxy[name]).toBe(Reflect.get({}, name));
+        }
+        expect(JSON.stringify({proxy})).toBe('{"proxy":{}}');
+        expect(String(proxy)).toBe('[object Object]');
+        expect(seen).toEqual([]);
+        controller.hostDisconnected();
+      }
+    );
+
+    // Before xstate 6.0.0-beta.4, `snapshot.can()` threw for a transition that spawns a
+    // registered actor by name
+    it('can answers for transitions that spawn a registered actor', () => {
+      const spawnMachine = setup({
+        schemas: {
+          events: {
+            // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+            START: types<void>(),
+          },
+        },
+        actors: {worker: createMachine({})},
+      }).createMachine({
+        initial: 'idle',
+        states: {
+          idle: {
+            on: {
+              START: (_, enq) => {
+                enq.spawn('worker');
+                return {target: 'running'};
+              },
+            },
+          },
+          running: {},
+        },
+      });
+      const controller = new BlockquoteControllerXstate(createHost(), {machine: spawnMachine});
+      controller.hostConnected();
+
+      expect(controller.can.START()).toBe(true);
+      // `can` does not run the transition
+      expect(Object.keys(controller.snapshot.children)).toEqual([]);
+
+      controller.trigger.START();
+      expect(controller.snapshot.value).toBe('running');
+      expect(Object.keys(controller.snapshot.children)).toHaveLength(1);
+      expect(controller.can.START()).toBe(false);
+      controller.hostDisconnected();
+    });
+  });
+
+  describe('check', () => {
+    const limitMachine = setup({
+      schemas: {
+        context: types<{count: number}>(),
+        events: {
+          // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+          INC: types<void>(),
+          // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+          TOGGLE: types<void>(),
+        },
+        emitted: {
+          incremented: types<{count: number}>(),
+        },
+        rejections: {
+          'count.max': types<{max: number}>(),
+        },
+      },
+    }).createMachine({
+      context: {count: 0},
+      initial: 'off',
+      states: {
+        off: {on: {TOGGLE: {target: 'on'}}},
+        on: {
+          on: {
+            INC: ({context, reject}, enq) => {
+              if (context.count >= 2) {
+                return reject([{type: 'count.max', max: 2}]);
+              }
+              enq.emit({type: 'incremented', count: context.count + 1});
+              return {context: {count: context.count + 1}};
+            },
+            TOGGLE: {target: 'off'},
+          },
+        },
+      },
+    });
+
+    const createHost = () => ({
+      addController: vi.fn(),
+      removeController: vi.fn(),
+      requestUpdate: vi.fn(),
+      updateComplete: Promise.resolve(true),
+    });
+
+    it('gives the status and the typed reject reasons, without running the transition', () => {
+      const controller = new BlockquoteControllerXstate(createHost(), {machine: limitMachine});
+      const {check, trigger} = controller;
+      controller.hostConnected();
+
+      expect(check.INC()).toEqual({status: 'unhandled'});
+      expect(check.TOGGLE()).toEqual({status: 'accepted'});
+
+      trigger.TOGGLE();
+      trigger.INC();
+      trigger.INC();
+      const emitted = vi.fn();
+      controller.on('*', emitted);
+
+      expect(check.INC()).toEqual({
+        status: 'rejected',
+        rejections: [{source: 'on', reasons: [{type: 'count.max', max: 2}]}],
+      });
+      expect(controller.can.INC()).toBe(false);
+      // Neither runs the transition: no emitted events, no context change
+      expect(emitted).not.toHaveBeenCalled();
+      expect(controller.snapshot.context).toEqual({count: 2});
+
+      controller.hostDisconnected();
+      expect(check.TOGGLE()).toEqual({status: 'unhandled'});
+      controller.hostConnected();
+      expect(check.TOGGLE()).toEqual({status: 'accepted'});
+      expect(controller.check).toBe(check);
+      controller.hostDisconnected();
+    });
   });
 
   describe("reconnect: 'restore'", () => {
@@ -669,6 +902,55 @@ describe('BlockquoteControllerXstate', () => {
     });
   });
 
+  describe('Demo: rejection reasons and removal', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      fixtureCleanup();
+    });
+
+    it("shows why a button is disabled, from the machine's rejection reasons", async () => {
+      el = await fixture(html`
+        <xstate-counter></xstate-counter>
+      `);
+      const limit = () => el.shadowRoot?.querySelector('.limit')?.textContent;
+      expect(limit()).toBe('Minimum: 0');
+
+      el.shadowRoot?.querySelector<HTMLButtonElement>('[data-counter="increment"]')?.click();
+      await el.updateComplete;
+      expect(limit()).toBe('');
+
+      // In `disabled`, `INC` and `DEC` are unhandled, not rejected: no reason to show
+      el.shadowRoot?.querySelector<HTMLButtonElement>('[data-counter="decrement"]')?.click();
+      el.shadowRoot?.querySelector<HTMLButtonElement>('div + div button')?.click();
+      await el.updateComplete;
+      expect(el.counterController.snapshot.matches('disabled')).toBe(true);
+      expect(limit()).toBe('');
+    });
+
+    // Neither the controller (no update requested for a leaving host) nor the countdown
+    // (no interval while disconnected) keeps a removed element rendering
+    it('stops the countdown when it is removed while disabled', async () => {
+      vi.useFakeTimers();
+      el = await fixture(html`
+        <xstate-counter></xstate-counter>
+      `);
+      el.shadowRoot?.querySelector<HTMLButtonElement>('[data-counter="increment"]')?.click();
+      await el.updateComplete;
+      el.shadowRoot?.querySelector<HTMLButtonElement>('div + div button')?.click();
+      await el.updateComplete;
+      expect(el.countdownController.running).toBe(true);
+
+      const render = vi.spyOn(el as unknown as {render: () => unknown}, 'render');
+      el.remove();
+      await el.updateComplete;
+      vi.advanceTimersByTime(500);
+      await el.updateComplete;
+
+      expect(el.countdownController.running).toBe(false);
+      expect(render).not.toHaveBeenCalled();
+    });
+  });
+
   describe('emitted events', () => {
     const emittingMachine = setup({
       schemas: {
@@ -880,6 +1162,64 @@ describe('BlockquoteControllerXstate', () => {
             dispatchEmitted: true,
           })
       ).toThrow(TypeError);
+    });
+  });
+
+  describe('disconnected while starting', () => {
+    const readyMachine = setup({
+      schemas: {
+        emitted: {
+          ready: types<Record<string, never>>(),
+        },
+      },
+    }).createMachine({
+      initial: 'waiting',
+      states: {
+        waiting: {
+          entry: (_, enq) => enq.emit({type: 'ready'}),
+          after: {100: {target: 'late'}},
+        },
+        late: {},
+      },
+    });
+
+    class ReadyHost extends LitElement {
+      controller = new BlockquoteControllerXstate(this, {
+        machine: readyMachine,
+        dispatchEmitted: true,
+      });
+
+      override render() {
+        return html``;
+      }
+    }
+    customElements.define('ready-host', ReadyHost);
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // The initial entry runs inside `start()`: a listener that removes the element from there
+    // disconnects the host before `startService` returns
+    it('stops the actor when the host is disconnected while it starts', async () => {
+      vi.useFakeTimers();
+      const host = new ReadyHost();
+      host.addEventListener('ready', () => host.remove(), {once: true});
+
+      document.body.append(host);
+      await host.updateComplete;
+      vi.advanceTimersByTime(200);
+
+      expect(host.isConnected).toBe(false);
+      expect(host.controller.snapshot.status).toBe('stopped');
+      expect(host.controller.snapshot.value).toBe('waiting');
+      expect(host.controller.subscription).toBeUndefined();
+
+      document.body.append(host);
+      expect(host.controller.isActive).toBe(true);
+      vi.advanceTimersByTime(100);
+      expect(host.controller.snapshot.value).toBe('late');
+      host.remove();
     });
   });
 
