@@ -7,6 +7,9 @@ import {setup, types} from 'xstate';
  * Toggling it again will bring it back to the "enabled" state.
  */
 
+const MIN = 0;
+const MAX = 10;
+
 // Setup with reusable guards/delays for future extensibility
 const counterSetup = setup({
   // v6: `schemas` (Standard Schema). `types()` is type-only, no runtime validation.
@@ -29,10 +32,16 @@ const counterSetup = setup({
           types()
         ),
     },
+    // Why `INC` / `DEC` are refused: `reject([...])` in the transition, read with
+    // `snapshot.check(event)` (`controller.check.INC()`) without running it
+    rejections: {
+      'counter.max': /** @type {import('xstate').TypeSchema<{limit: number}>} */ (types()),
+      'counter.min': /** @type {import('xstate').TypeSchema<{limit: number}>} */ (types()),
+    },
   },
   guards: {
-    canIncrement: ({context}) => context.counter < 10,
-    canDecrement: ({context}) => context.counter > 0,
+    canIncrement: ({context}) => context.counter < MAX,
+    canDecrement: ({context}) => context.counter > MIN,
   },
   delays: {
     backoff: ({context}) => context.counter * 1000,
@@ -46,20 +55,20 @@ export const counterMachine = counterSetup.createMachine({
   states: {
     enabled: {
       on: {
-        // Transition functions: return the next `context`, or `undefined` to ignore the event.
-        // The guard comes first: a function that calls `enq` handles the event even when it
-        // returns nothing.
-        INC: ({context, guards}, enq) => {
+        // Transition functions: return the next `context`, or `reject([...])` to refuse the
+        // event with typed reasons (`can` is then `false`). The guard comes first: a function
+        // that calls `enq` handles the event even when it returns nothing.
+        INC: ({context, guards, reject}, enq) => {
           if (!guards.canIncrement({context})) {
-            return undefined;
+            return reject([{type: 'counter.max', limit: MAX}]);
           }
           const counter = context.counter + 1;
           enq.emit({type: 'counterchange', counter});
           return {context: {counter}};
         },
-        DEC: ({context, guards}, enq) => {
+        DEC: ({context, guards, reject}, enq) => {
           if (!guards.canDecrement({context})) {
-            return undefined;
+            return reject([{type: 'counter.min', limit: MIN}]);
           }
           const counter = context.counter - 1;
           enq.emit({type: 'counterchange', counter});

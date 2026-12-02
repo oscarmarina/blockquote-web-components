@@ -10,10 +10,12 @@ import type {
   EventFrom,
   EventObject,
   RequiredActorOptionsFor,
+  RejectionFrom,
   RequiredActorOptionsKeys,
   Snapshot,
   SnapshotFrom,
   Subscription,
+  TransitionCheck,
 } from 'xstate';
 import type {ReactiveController, ReactiveControllerHost} from 'lit';
 
@@ -28,11 +30,20 @@ type ControllerActorOptions<TMachine extends AnyStateMachine> = [
   : {options: ActorOptions<TMachine> & RequiredActorOptionsFor<TMachine>};
 
 /**
+ * Keys JavaScript reads on its own (`await`, `JSON.stringify`, `Object.prototype` methods): the
+ * proxies never treat them as events, so an event with one of these names is sent with `send`.
+ */
+type NotEventKey = keyof typeof Object.prototype | 'then' | 'toJSON';
+
+/**
  * `controller.trigger`: one typed sender per event type, from `schemas.events`. Same signatures
  * as XState's `actor.trigger`, but a stable proxy owned by the controller: it always sends to
  * the current actor, so it can be kept or destructured.
  */
-export type ControllerTrigger<TMachine extends AnyStateMachine> = Actor<TMachine>['trigger'];
+export type ControllerTrigger<TMachine extends AnyStateMachine> = Omit<
+  Actor<TMachine>['trigger'],
+  NotEventKey
+>;
 
 /**
  * `controller.can`: the `trigger` keys and payloads, returning `snapshot.can(...)` for the
@@ -45,17 +56,31 @@ export type ControllerCan<TMachine extends AnyStateMachine> = {
 };
 
 /**
+ * `controller.check`: the `trigger` keys and payloads, returning `snapshot.check(...)` for the
+ * current actor: `'accepted'`, `'unhandled'`, or `'rejected'` / `'partial'` with the reasons
+ * typed from `schemas.rejections`. A stable proxy owned by the controller, like `trigger`.
+ */
+export type ControllerCheck<TMachine extends AnyStateMachine> = {
+  [K in keyof ControllerTrigger<TMachine>]: (
+    ...args: Parameters<ControllerTrigger<TMachine>[K]>
+  ) => TransitionCheck<RejectionFrom<TMachine>>;
+};
+
+/**
  * A stable object whose keys are event types: `proxy.X(payload)` calls
  * `fn({ ...payload, type: 'X' })`. Nothing is stored: `fn` decides which actor answers.
- * Symbols (`Symbol.toPrimitive`, ...) are not events, and a `then` function would make the
- * proxy a thenable that never settles when awaited, so an event named `then` is not reachable.
+ * Symbols (`Symbol.toPrimitive`, ...) are not events. Neither are the keys JavaScript reads on
+ * its own (`NotEventKey`): a `then` function would make the proxy a thenable that never settles
+ * when awaited, and `JSON.stringify`, string or number conversion and the `Object.prototype`
+ * methods (`toString`, `valueOf`, `hasOwnProperty`, ...) would send an event. Those keys answer
+ * as on a plain object (`then` and `toJSON` are `undefined`).
  */
 const createEventProxy = <T extends object>(fn: (event: EventObject) => unknown): T =>
   new Proxy({} as T, {
-    get: (_, type) =>
-      typeof type === 'string' && type !== 'then'
-        ? (payload?: object) => fn({...payload, type})
-        : undefined,
+    get: (target, key) =>
+      typeof key === 'string' && key !== 'then' && key !== 'toJSON' && !(key in target)
+        ? (payload?: object) => fn({...payload, type: key})
+        : Reflect.get(target, key),
   });
 
 /**
@@ -66,7 +91,7 @@ const createEventProxy = <T extends object>(fn: (event: EventObject) => unknown)
  * ```ts
  * declare global {
  *   interface HTMLElementEventMap extends EmittedEventMap<typeof counterMachine> {}
- *}
+ * }
  * ```
  */
 export type EmittedEventMap<TMachine extends AnyStateMachine> = {
@@ -233,8 +258,9 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *
  * Machines whose input accepts `undefined` (or that declare no input) can omit `options`.
  *
- * The actor is created in the constructor, so `snapshot`, `actor`, `send`, `trigger` and `can`
- * are available before the host is connected. It is started on `hostConnected` and stopped on
+ * The actor is created in the constructor, so `snapshot`, `actor`, `send`, `trigger`, `can` and
+ * `check` are available before the host is connected (see *Machines whose input comes from a
+ * property*, below, for a controller created later). It is started on `hostConnected` and stopped on
  * `hostDisconnected`; a new actor is created if the host is connected again. With
  * `reconnect: 'restore'` it resumes the state the previous actor had (pending timers keep their
  * deadlines); by default (`'restart'`) it starts from the initial state.
@@ -308,7 +334,7 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *}
  * ```
  *
- * ***`trigger` and `can`***
+ * ***`trigger`, `can` and `check`***
  *
  * `trigger` sends typed events generated from `schemas.events`: `trigger.INC()`,
  * `trigger.RENAME({label})`, like `send({type: 'RENAME', label})`. It has the same signatures as
@@ -321,9 +347,42 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *
  * `can` (`ControllerCan`) has the same shape, is also a stable proxy, and returns
  * `snapshot.can(event)` for the current actor: `can.INC()`, `can.RENAME({label})`. It is `false`
- * when the transition function ignores the event (returns `undefined`) or the actor has finished
- * (`'stopped'`, `'done'` or `'error'`). The machine still rejects invalid events: `can` only
- * drives the UI.
+ * when the transition function ignores the event (returns `undefined`) or refuses it (returns
+ * `reject([...])`, below), or the actor has finished (`'stopped'`, `'done'` or `'error'`). The
+ * machine still rejects invalid events: `can` only drives the UI.
+ *
+ * `check` (`ControllerCheck`) has the same shape and returns `snapshot.check(event)` for the
+ * current actor, so the UI can say *why* an event would not be taken. A transition refuses an
+ * event with typed reasons by returning `reject([...])`, declared in `schemas.rejections`
+ * (xstate `6.0.0-beta.6`):
+ *
+ * ```ts
+ * schemas: {
+ *   rejections: {'counter.max': types<{limit: number}>()},
+ * },
+ * // ...
+ * INC: ({context, guards, reject}) =>
+ *   guards.canIncrement({context})
+ *     ? {context: {counter: context.counter + 1}}
+ *     : reject([{type: 'counter.max', limit: 10}]),
+ * ```
+ *
+ * ```ts
+ * const result = controller.check.INC();
+ * // {status: 'accepted'}                      a transition would be taken (`can` is `true`)
+ * // {status: 'unhandled'}                     nothing handles it, or the actor has finished
+ * // {status: 'rejected' | 'partial', rejections: [{source, reasons}]}
+ * if (result.status === 'rejected') {
+ *   const [reason] = result.rejections[0].reasons; // {type: 'counter.max'; limit: number}
+ *}
+ * ```
+ *
+ * Like `can`, `check` does not run the transition: no effects, no emitted events. `'partial'`
+ * means other parallel regions accept the event.
+ *
+ * Events named like the keys JavaScript reads on its own (`then`, `toJSON`, `toString`,
+ * `valueOf` and the other `Object.prototype` methods) are not on `trigger`, `can` and `check`:
+ * `await`, `JSON.stringify` or a string conversion would send them. Send them with `send`.
  *
  * ***Disconnect and reconnect: `restart` or `restore`***
  *
@@ -382,7 +441,7 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  * - Not when the host is disconnected (stopping the actor does not run `exit`), nor when an actor
  *   is restored with `reconnect: 'restore'` (`entry` does not run again): moving an element in the
  *   DOM dispatches nothing.
- * - `can.X()` does not emit: it only evaluates the transition.
+ * - `can.X()` and `check.X()` do not emit: they only evaluate the transition.
  *
  * Listeners run synchronously, inside the `trigger` (or `send`) that caused the event:
  *
@@ -429,6 +488,71 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  * Moving the request into the machine (an invoked `createAsyncLogic`) avoids the choice: the
  * request belongs to the actor, and stopping the actor cancels it (its `AbortSignal` is aborted).
  * With `'restore'` the new actor runs it again; with `'restart'` it is gone with the old session.
+ *
+ * ***Machines whose input comes from a property***
+ *
+ * The controller creates its actor with `options` in its own constructor. A controller created in
+ * a class field runs before Lit applies the element's attributes and initial properties, so
+ * `this.userId` would still be its default value there. Reassigning `controller.options` before
+ * the host connects does not help either: the actor already exists and is started as it is.
+ *
+ * Create the controller in the first `willUpdate` instead. It runs before the first render, with
+ * the properties already set, and the actor starts right away because the host is connected.
+ * Until then `controller` is `undefined`, so code that can run earlier must check it.
+ *
+ * `input` only initializes an actor. When the property changes while the host is connected, tell
+ * the running actor with an event, and update `options` for the actor created on reconnection
+ * (`reconnect: 'restart'`; with `'restore'` the actor resumes and `input` is not read):
+ *
+ * ```ts
+ * import {html, LitElement, type PropertyValues} from 'lit';
+ * import {property} from 'lit/decorators.js';
+ * import {setup, types} from 'xstate';
+ *
+ * const userMachine = setup({
+ *   schemas: {
+ *     input: types<{userId: string}>(),
+ *     context: types<{userId: string}>(),
+ *     events: {'user.changed': types<{userId: string}>()},
+ *   },
+ *}).createMachine({
+ *   context: ({input}) => ({userId: input.userId}),
+ *   on: {
+ *     'user.changed': ({event}) => ({context: {userId: event.userId}}),
+ *   },
+ *});
+ *
+ * class UserCard extends LitElement {
+ *   \@property({attribute: 'user-id'}) userId = '';
+ *
+ *   controller?: BlockquoteControllerXstate<typeof userMachine>;
+ *
+ *   override willUpdate(changed: PropertyValues<this>) {
+ *     const options = {input: {userId: this.userId}};
+ *     if (!this.controller) {
+ *       // First update: the actor starts with the properties already set
+ *       this.controller = new BlockquoteControllerXstate(this, {machine: userMachine, options});
+ *     } else if (changed.has('userId')) {
+ *       this.controller.trigger['user.changed']({userId: this.userId});
+ *       this.controller.options = options;
+ *     }
+ *   }
+ *
+ *   override render() {
+ *     return html`${this.controller?.snapshot.context.userId}`;
+ *   }
+ *}
+ * ```
+ *
+ * The `else` matters: on the first update `changed.has('userId')` is also `true` when the value
+ * came from an attribute, and the new actor already has it. Sending the event from `willUpdate`
+ * does not cost a render: the new snapshot is rendered in the same update. If the machine loads
+ * data for the id, the handler can target the loading state instead, which stops the previous
+ * request and starts a new one.
+ *
+ * `firstUpdated` also works, but it runs after the first render: that render has no controller,
+ * and creating it requests a second one. `connectedCallback` (before `super.connectedCallback()`)
+ * renders once too, but runs on every connection, so it needs the same check.
  * <hr>
  */
 export class BlockquoteControllerXstate<
@@ -474,6 +598,17 @@ export class BlockquoteControllerXstate<
    */
   readonly can: ControllerCan<TMachine>;
   /**
+   * Typed `snapshot.check(...)` per event type, shaped like `trigger`: `check.INC()`.
+   * Says why an event would not be taken, without running it:
+   * - `{ status: 'accepted' }`: a transition would be taken (`can` is `true`).
+   * - `{ status: 'unhandled' }`: no transition handles it, or the actor has finished.
+   * - `{ status: 'rejected' | 'partial', rejections }`: a transition returned
+   *   `reject([...])`; each rejection has its `source` state and its `reasons`, typed from
+   *   `schemas.rejections`. `'partial'`: other parallel regions accept the event.
+   * A stable proxy, like `trigger`: it always checks the current actor.
+   */
+  readonly check: ControllerCheck<TMachine>;
+  /**
    * Handles events the machine emits (`enq.emit`), like `actor.on(type, handler)`, with `'*'` for
    * every event. Unlike `actor.on`, whose handlers are removed when the actor stops, the handler
    * keeps receiving events from the actors created when the host is connected again.
@@ -486,6 +621,13 @@ export class BlockquoteControllerXstate<
     handler: (event: EventObject) => void;
   }>();
   #emittedSubscription?: Subscription;
+  /**
+   * Whether the current actor was started. Before `start()`, `stop()` would leave a snapshot that
+   * still reads `'active'` on an actor that cannot start: `stopService` does nothing instead.
+   */
+  #started = false;
+  /** While `hostDisconnected` stops the actor: no update is requested for a leaving host. */
+  #disconnecting = false;
 
   /**
    * @param {THost} host - The host object.
@@ -515,13 +657,15 @@ export class BlockquoteControllerXstate<
     // `trigger` are available before the host is connected.
     this.actorRef = this.#createActor();
     this.currentSnapshot = this.snapshot;
-    // Both read `this.actorRef` on each call, never at creation: they follow the current actor
+    // They read `this.actorRef` on each call, never at creation: they follow the current actor
     this.trigger = createEventProxy((event) => this.actorRef.send(event as EventFrom<TMachine>));
     this.can = createEventProxy((event) =>
       // `SnapshotFrom<TMachine>` does not resolve to a machine snapshot while generic.
       // XState already answers `false` once the actor has finished.
       (this.snapshot as AnyMachineSnapshot).can(event)
     );
+    // XState answers `'unhandled'` once the actor has finished
+    this.check = createEventProxy((event) => (this.snapshot as AnyMachineSnapshot).check(event));
     // Typed by `Actor<TMachine>['on']`; `EmittedFrom<TMachine>` does not resolve while generic
     this.on = ((type: string, handler: (event: EventObject) => void): Subscription => {
       const entry = {type, handler};
@@ -613,7 +757,10 @@ export class BlockquoteControllerXstate<
     if (this.currentSnapshot !== snapshot) {
       this.currentSnapshot = snapshot;
       this.onSnapshot?.(snapshot);
-      this.host.requestUpdate();
+      // Lit would still run it after the disconnection: a render of a host that has left
+      if (!this.#disconnecting) {
+        this.host.requestUpdate();
+      }
     }
   };
 
@@ -652,10 +799,15 @@ export class BlockquoteControllerXstate<
   /**
    * Starts the actor. A new actor is created if the previous one is no longer active
    * (e.g. stopped when the host was disconnected), because stopped actors cannot be restarted.
+   * Called while connected, it does nothing if the actor is running, and starts a new one if it
+   * has finished (`'done'` or `'error'`).
    */
   startService(): void {
     if (this.subscription) {
-      return;
+      if (this.isActive) {
+        return;
+      }
+      this.stopService();
     }
 
     if (!this.isActive) {
@@ -682,11 +834,22 @@ export class BlockquoteControllerXstate<
       // reports the error as unhandled, unless another subscriber handles it.
       passive: !this.onError,
     });
+    // Before `start()`: the initial state's entry runs inside it, and an emitted event or
+    // `onSnapshot` may disconnect the host (removing the element), which calls `stopService`
+    this.#started = true;
     actorRef.start();
-    this.onNext(actorRef.getSnapshot());
+    // Unless that happened: the stopped snapshot has already been notified
+    if (this.subscription) {
+      this.onNext(actorRef.getSnapshot());
+    }
   }
 
+  /** Stops the actor. Does nothing if it was not started, or was already stopped. */
   stopService(): void {
+    if (!this.#started) {
+      return;
+    }
+    this.#started = false;
     // Persisted before `stop()`: a stopped snapshot keeps no pending timers.
     // A finished actor (`'done'`, `'error'`) is not persisted, so it restarts.
     this.#persisted =
@@ -707,6 +870,11 @@ export class BlockquoteControllerXstate<
   }
 
   hostDisconnected(): void {
-    this.stopService();
+    this.#disconnecting = true;
+    try {
+      this.stopService();
+    } finally {
+      this.#disconnecting = false;
+    }
   }
 }
