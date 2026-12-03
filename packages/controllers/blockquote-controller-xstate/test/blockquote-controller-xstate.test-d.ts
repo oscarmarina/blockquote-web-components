@@ -41,6 +41,11 @@ describe('BlockquoteControllerXstate options types', () => {
     new BlockquoteControllerXstate(host, {machine: requiredInputMachine});
     // @ts-expect-error `options` without `input`
     new BlockquoteControllerXstate(host, {machine: requiredInputMachine, options: {}});
+    new BlockquoteControllerXstate(host, {
+      machine: requiredInputMachine,
+      // @ts-expect-error `undefined` is not the input (xstate@6.0.0-beta.8)
+      options: {input: undefined},
+    });
 
     const controller = new BlockquoteControllerXstate(host, {
       machine: requiredInputMachine,
@@ -48,8 +53,14 @@ describe('BlockquoteControllerXstate options types', () => {
     });
     expectTypeOf(controller.snapshot.context.userId).toEqualTypeOf<string>();
 
-    // @ts-expect-error the actor is created again on reconnect, so `input` stays required
+    // The actor is created again on reconnect, so `input` stays required
+    controller.options = {input: {userId: '456'}};
+    // @ts-expect-error `input` is required
     controller.options = undefined;
+    // @ts-expect-error `input` is required
+    controller.options = {};
+    // @ts-expect-error `undefined` is not the input (xstate@6.0.0-beta.8)
+    controller.options = {input: undefined};
   });
 
   it('allows omitting options when the machine input is optional', () => {
@@ -58,9 +69,14 @@ describe('BlockquoteControllerXstate options types', () => {
       machine: optionalInputMachine,
       options: {input: {userId: '123'}},
     });
+    new BlockquoteControllerXstate(host, {
+      machine: optionalInputMachine,
+      options: {input: undefined},
+    });
 
     const controller = new BlockquoteControllerXstate(host, {machine: optionalInputMachine});
     controller.options = undefined;
+    controller.options = {input: undefined};
   });
 
   it('names the snapshot listener onSnapshot (formerly callback)', () => {
@@ -72,6 +88,7 @@ describe('BlockquoteControllerXstate options types', () => {
   it('allows omitting options when the machine declares no input', () => {
     const controller = new BlockquoteControllerXstate(host, {machine: noInputMachine});
     expectTypeOf(controller.snapshot.context.count).toEqualTypeOf<number>();
+    controller.options = undefined;
   });
 });
 

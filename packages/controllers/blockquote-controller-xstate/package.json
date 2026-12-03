@@ -134,7 +134,7 @@
   },
   "devDependencies": {
     "@blockquote-web-components/blockquote-base-embedded-webview": "^1.15.1",
-    "xstate": "^6.0.0-beta.7"
+    "xstate": "^6.0.0-beta.8"
   },
   "peerDependencies": {
     "xstate": "^6.0.0-beta.6"

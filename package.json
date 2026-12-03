@@ -107,8 +107,7 @@
   },
   "overrides": {
     "glob": "^15.0.0",
-    "tar": "^8.0.5",
-    "minimatch": "^11.0.10"
+    "tar": "^8.0.5"
   },
   "dependencies": {
     "linkedom": "^0.18.15"
