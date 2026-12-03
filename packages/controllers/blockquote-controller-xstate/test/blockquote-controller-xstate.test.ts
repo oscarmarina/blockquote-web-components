@@ -178,6 +178,37 @@ describe('BlockquoteControllerXstate', () => {
       expect(controller.snapshot.can({type: 'INC'})).toBe(false);
     });
 
+    // Since xstate@6.0.0-beta.8 the callback replaces the development warning
+    it('reports an ignored event to `options.onUnhandledEvent`, also after a reconnection', () => {
+      const boundedMachine = createMachine({
+        context: {count: 0},
+        on: {
+          DEC: ({context}) =>
+            context.count > 0 ? {context: {count: context.count - 1}} : undefined,
+        },
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const onUnhandledEvent = vi.fn();
+      const controller = new BlockquoteControllerXstate(createHost(), {
+        machine: boundedMachine,
+        options: {onUnhandledEvent},
+      });
+      controller.hostConnected();
+
+      controller.trigger.DEC();
+      // A new actor, created with the same options
+      controller.hostDisconnected();
+      controller.hostConnected();
+      controller.trigger.DEC();
+
+      expect(onUnhandledEvent.mock.calls.map(([event]) => event)).toEqual([
+        {type: 'DEC'},
+        {type: 'DEC'},
+      ]);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
     it('exposes the actor and snapshot before the host is connected', () => {
       const controller = new BlockquoteControllerXstate(createHost(), {machine});
 

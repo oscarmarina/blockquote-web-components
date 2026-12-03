@@ -351,6 +351,18 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  * `reject([...])`, below), or the actor has finished (`'stopped'`, `'done'` or `'error'`). The
  * machine still rejects invalid events: `can` only drives the UI.
  *
+ * A `trigger` that no transition handles is ignored, and XState warns about it in development
+ * builds. To handle it yourself (log it, show a message), pass `onUnhandledEvent` in `options`:
+ * it receives the event and the unchanged snapshot, and replaces the warning (xstate
+ * `6.0.0-beta.8`). Like the other `options`, it applies to every actor the controller creates:
+ *
+ * ```ts
+ * new BlockquoteControllerXstate(this, {
+ *   machine: counterMachine,
+ *   options: {onUnhandledEvent: (event, snapshot) => console.info('ignored', event.type)},
+ * });
+ * ```
+ *
  * `check` (`ControllerCheck`) has the same shape and returns `snapshot.check(event)` for the
  * current actor, so the UI can say *why* an event would not be taken. A transition refuses an
  * event with typed reasons by returning `reject([...])`, declared in `schemas.rejections`
