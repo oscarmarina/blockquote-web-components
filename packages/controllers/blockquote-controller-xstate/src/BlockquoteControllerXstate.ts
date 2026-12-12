@@ -145,10 +145,10 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  * - **`BlockquoteControllerXstate`** — the component **owns** the state machine: creates the
  *   actor, starts it when the element connects, re-renders on every new snapshot, and stops it
  *   when the element disconnects (restarting or restoring state on reconnect).
- * - **`BlockquoteControllerXstateSelector`** *(documented below)* — the component **observes** an
- *   existing actor owned elsewhere (a module export, `@lit/context`, or a child actor passed as a
- *   `@property`), never starting or stopping it, and re-rendering only when the selected slice
- *   changes.
+ * - [**`BlockquoteControllerXstateSelector`**](#blockquotecontrollerxstateselector) — the
+ *   component **observes** an existing actor owned elsewhere (a module export, `@lit/context`, or
+ *   a child actor passed as a `@property`), never starting or stopping it, and re-rendering only
+ *   when the selected slice changes.
  *
  * - [xstate v6](https://stately.ai/docs/installation)
  * - [xstate v6 - examples](https://stately.ai/docs/examples)

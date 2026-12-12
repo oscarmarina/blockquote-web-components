@@ -153,6 +153,16 @@ const NONE: unique symbol = Symbol('none');
  * }
  * ```
  *
+ * **`new BlockquoteControllerXstateSelector(this, {actor, selector, equalityFn})`**
+ *
+ * - `this`: the host component (a Lit `ReactiveControllerHost`, usually the `LitElement` itself).
+ * - `actor` (required): the `ActorRef` / `Actor` to observe, or a function `() => actor` when it
+ *   arrives later or can change (such as a Lit `@property` or a `@lit/context` value).
+ * - `selector` (required): `(snapshot) => selected` — extracts the slice exposed as
+ *   `controller.value`.
+ * - `equalityFn` (optional): `(prev, next) => boolean` — defaults to `Object.is`. Returns `true`
+ *   when both values are equal (skipping `requestUpdate()`). Unnecessary in 99% of cases.
+ *
  * ***`selector` vs `equalityFn` (and why `equalityFn` is unnecessary 99% of the time)***
  *
  * `selector` and `equalityFn` have two distinct jobs:
@@ -183,10 +193,10 @@ const NONE: unique symbol = Symbol('none');
  * items with `equalityFn`:
  *
  * ```ts
- * onSale = new BlockquoteControllerXstateSelector(this, {
+ * addedItems = new BlockquoteControllerXstateSelector(this, {
  *   actor: cartActor,
  *   // `.filter(...)` allocates a new array on every snapshot
- *   selector: (s) => s.context.items.filter((item) => item.onSale),
+ *   selector: (s) => s.context.items.filter((item) => item.startsWith('Item ')),
  *   // `true` = equal, do NOT re-render (note: opposite boolean direction from Lit's `hasChanged`)
  *   equalityFn: (prev, next) =>
  *     prev.length === next.length && prev.every((item, i) => item === next[i]),

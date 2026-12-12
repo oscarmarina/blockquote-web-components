@@ -9,10 +9,10 @@ This package provides two Lit Reactive Controllers depending on **who owns the a
 - **`BlockquoteControllerXstate`** — the component **owns** the state machine: creates the
   actor, starts it when the element connects, re-renders on every new snapshot, and stops it
   when the element disconnects (restarting or restoring state on reconnect).
-- **`BlockquoteControllerXstateSelector`** *(documented below)* — the component **observes** an
-  existing actor owned elsewhere (a module export, `@lit/context`, or a child actor passed as a
-  `@property`), never starting or stopping it, and re-rendering only when the selected slice
-  changes.
+- [**`BlockquoteControllerXstateSelector`**](#blockquotecontrollerxstateselector) — the
+  component **observes** an existing actor owned elsewhere (a module export, `@lit/context`, or
+  a child actor passed as a `@property`), never starting or stopping it, and re-rendering only
+  when the selected slice changes.
 
 - [xstate v6](https://stately.ai/docs/installation)
 - [xstate v6 - examples](https://stately.ai/docs/examples)
@@ -636,6 +636,16 @@ export class XstateCartHeader extends LitElement {
 }
 ```
 
+**`new BlockquoteControllerXstateSelector(this, {actor, selector, equalityFn})`**
+
+- `this`: the host component (a Lit `ReactiveControllerHost`, usually the `LitElement` itself).
+- `actor` (required): the `ActorRef` / `Actor` to observe, or a function `() => actor` when it
+  arrives later or can change (such as a Lit `@property` or a `@lit/context` value).
+- `selector` (required): `(snapshot) => selected` — extracts the slice exposed as
+  `controller.value`.
+- `equalityFn` (optional): `(prev, next) => boolean` — defaults to `Object.is`. Returns `true`
+  when both values are equal (skipping `requestUpdate()`). Unnecessary in 99% of cases.
+
 ***`selector` vs `equalityFn` (and why `equalityFn` is unnecessary 99% of the time)***
 
 `selector` and `equalityFn` have two distinct jobs:
@@ -666,10 +676,10 @@ instances in memory), `Object.is` would re-render on every snapshot unless you c
 items with `equalityFn`:
 
 ```ts
-onSale = new BlockquoteControllerXstateSelector(this, {
+addedItems = new BlockquoteControllerXstateSelector(this, {
   actor: cartActor,
   // `.filter(...)` allocates a new array on every snapshot
-  selector: (s) => s.context.items.filter((item) => item.onSale),
+  selector: (s) => s.context.items.filter((item) => item.startsWith('Item ')),
   // `true` = equal, do NOT re-render (note: opposite boolean direction from Lit's `hasChanged`)
   equalityFn: (prev, next) =>
     prev.length === next.length && prev.every((item, i) => item === next[i]),
