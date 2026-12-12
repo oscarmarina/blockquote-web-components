@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [2.34.0](https://github.com/oscarmarina/blockquote-web-components/compare/v2.33.0...v2.34.0) (2026-12-12)
+
+### Features
+
+* **blockquote-controller-xstate:** add BlockquoteControllerXstateSelector for observing XState actors ([10428d9](https://github.com/oscarmarina/blockquote-web-components/commit/10428d9d7a55b7d636889c809e4aaba01af7694d))
+
 ## [2.33.0](https://github.com/oscarmarina/blockquote-web-components/compare/v2.32.0...v2.33.0) (2026-12-03)
 
 ### Features
