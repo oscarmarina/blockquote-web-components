@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.13.0](https://github.com/oscarmarina/blockquote-web-components/compare/%40blockquote-web-components%2Fblockquote-controller-xstate%402.12.0...%40blockquote-web-components%2Fblockquote-controller-xstate%402.13.0) (2026-12-12)
+
+### Features
+
+* **blockquote-controller-xstate:** add BlockquoteControllerXstateSelector for observing XState actors ([10428d9](https://github.com/oscarmarina/blockquote-web-components/commit/10428d9d7a55b7d636889c809e4aaba01af7694d))
+
+
 # [2.12.0](https://github.com/oscarmarina/blockquote-web-components/compare/%40blockquote-web-components%2Fblockquote-controller-xstate%402.11.0...%40blockquote-web-components%2Fblockquote-controller-xstate%402.12.0) (2026-12-03)
 
 ### Features
