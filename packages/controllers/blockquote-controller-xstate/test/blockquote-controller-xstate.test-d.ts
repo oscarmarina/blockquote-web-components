@@ -161,6 +161,23 @@ describe('BlockquoteControllerXstate check types', () => {
       void (reason.type === 'nope');
     }
   });
+
+  it('types on("xstate.rejection", ...) and options.onRejection from schemas.events and schemas.rejections', () => {
+    const controller = new BlockquoteControllerXstate(host, {
+      machine: rejectingMachine,
+      options: {
+        onRejection: (_event, rejections) => {
+          expectTypeOf(rejections[0].reasons[0].max).toEqualTypeOf<number>();
+        },
+      },
+    });
+    controller.on('xstate.rejection', ({event, rejections}) => {
+      expectTypeOf(rejections[0].reasons[0].max).toEqualTypeOf<number>();
+      if (event.type === 'RENAME') {
+        expectTypeOf(event.label).toEqualTypeOf<string>();
+      }
+    });
+  });
 });
 
 const reservedMachine = setup({
@@ -198,6 +215,9 @@ const emittingMachine = setup({
     emitted: {
       renamed: types<{label: string}>(),
     },
+    rejections: {
+      'count.max': types<{max: number}>(),
+    },
   },
 }).createMachine({});
 
@@ -212,7 +232,8 @@ describe('BlockquoteControllerXstate emitted events types', () => {
     controller.on('nope', () => undefined);
   });
 
-  it('maps emitted events to CustomEvent with the rest as detail', () => {
+  it('maps emitted events to CustomEvent with the rest as detail, excluding xstate.rejection', () => {
+    expectTypeOf<keyof EmittedEventMap<typeof emittingMachine>>().toEqualTypeOf<'renamed'>();
     expectTypeOf<EmittedEventMap<typeof emittingMachine>['renamed']>().toEqualTypeOf<
       CustomEvent<{label: string}>
     >();

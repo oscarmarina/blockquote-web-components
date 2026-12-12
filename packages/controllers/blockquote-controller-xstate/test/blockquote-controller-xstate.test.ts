@@ -209,6 +209,63 @@ describe('BlockquoteControllerXstate', () => {
       warn.mockRestore();
     });
 
+    // xstate@6.0.0-beta.9 (experimental): invariants and `ensures` are assertions against bugs,
+    // not rules for the UI. `can` and `check` do not evaluate them: refuse events with `reject`
+    it('`can` and `check` do not evaluate invariants or `ensures`: a violation errors the actor', () => {
+      const contractMachine = setup({
+        schemas: {
+          context: types<{n: number}>(),
+          events: {
+            // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+            dec: types<void>(),
+            // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
+            double: types<void>(),
+          },
+        },
+      }).createMachine({
+        id: 'contract',
+        context: {n: 0},
+        invariants: {nonNegative: ({snapshot}) => snapshot.context.n >= 0},
+        on: {
+          dec: ({context}) => ({context: {n: context.n - 1}}),
+          double: ({context}) => ({
+            context: {n: context.n * 2 + 1},
+            ensures: {doubles: ({before, after}) => after.context.n === before.context.n * 2},
+          }),
+        },
+      });
+      const onError = vi.fn();
+      const controller = new BlockquoteControllerXstate(createHost(), {
+        machine: contractMachine,
+        onError,
+      });
+      controller.hostConnected();
+
+      expect(controller.can.dec()).toBe(true);
+      expect(controller.check.dec()).toEqual({status: 'accepted'});
+      expect(controller.can.double()).toBe(true);
+
+      controller.trigger.dec();
+      expect(controller.snapshot.status).toBe('error');
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'ContractViolationError',
+          kind: 'invariant',
+          assertion: 'nonNegative',
+        })
+      );
+      expect(controller.can.double()).toBe(false);
+
+      // A new actor on reconnection; an `ensures` violation errors it the same way
+      controller.hostDisconnected();
+      controller.hostConnected();
+      expect(controller.snapshot.status).toBe('active');
+      controller.trigger.double();
+      expect(onError).toHaveBeenLastCalledWith(
+        expect.objectContaining({kind: 'ensures', assertion: 'doubles'})
+      );
+    });
+
     it('exposes the actor and snapshot before the host is connected', () => {
       const controller = new BlockquoteControllerXstate(createHost(), {machine});
 
@@ -985,7 +1042,7 @@ describe('BlockquoteControllerXstate', () => {
   describe('emitted events', () => {
     const emittingMachine = setup({
       schemas: {
-        context: types<{label: string}>(),
+        context: types<{label: string; count: number}>(),
         events: {
           // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- XState's way to declare an event without payload
           INC: types<void>(),
@@ -995,17 +1052,24 @@ describe('BlockquoteControllerXstate', () => {
           renamed: types<{label: string}>(),
           incremented: types<{count: number}>(),
         },
+        rejections: {
+          'counter.max': types<{max: number}>(),
+        },
       },
     }).createMachine({
-      context: {label: ''},
+      context: {label: '', count: 0},
       on: {
-        INC: (_, enq) => {
-          enq.emit({type: 'incremented', count: 1});
-          return {};
+        INC: ({context, reject}, enq) => {
+          if (context.count >= 2) {
+            return reject([{type: 'counter.max', max: 2}]);
+          }
+          const count = context.count + 1;
+          enq.emit({type: 'incremented', count});
+          return {context: {...context, count}};
         },
-        RENAME: ({event}, enq) => {
+        RENAME: ({context, event}, enq) => {
           enq.emit({type: 'renamed', label: event.label});
-          return {context: {label: event.label}};
+          return {context: {...context, label: event.label}};
         },
       },
     });
@@ -1061,6 +1125,75 @@ describe('BlockquoteControllerXstate', () => {
 
       expect(fromController).toEqual(['after']);
       expect(fromActor).toEqual([]);
+      controller.hostDisconnected();
+    });
+
+    it('on("xstate.rejection", ...) receives rejections across reconnections, not * or dispatchEmitted', () => {
+      const host = new EventHost();
+      const controller = new BlockquoteControllerXstate(host, {
+        machine: emittingMachine,
+        reconnect: 'restore',
+        dispatchEmitted: true,
+      });
+      const rejections: {eventType: string; max: number}[] = [];
+      const wildcard: string[] = [];
+      const domRejection = vi.fn();
+      const sub = controller.on('xstate.rejection', ({event, rejections: groups}) => {
+        rejections.push({eventType: event.type, max: groups[0].reasons[0].max});
+      });
+      controller.on('*', (event) => wildcard.push(event.type));
+      host.addEventListener('xstate.rejection', domRejection);
+
+      controller.hostConnected();
+      controller.trigger.INC();
+      controller.trigger.INC();
+      // `can` and `check` evaluate without emitting `xstate.rejection`
+      expect(controller.can.INC()).toBe(false);
+      expect(controller.check.INC().status).toBe('rejected');
+      expect(rejections).toEqual([]);
+
+      controller.trigger.INC();
+      expect(rejections).toEqual([{eventType: 'INC', max: 2}]);
+      expect(wildcard).toEqual(['incremented', 'incremented']);
+      expect(domRejection).not.toHaveBeenCalled();
+
+      // Keeps receiving rejections from the new actor created on reconnect
+      controller.hostDisconnected();
+      controller.hostConnected();
+      controller.trigger.INC();
+      expect(rejections).toEqual([
+        {eventType: 'INC', max: 2},
+        {eventType: 'INC', max: 2},
+      ]);
+
+      sub.unsubscribe();
+      controller.trigger.INC();
+      expect(rejections).toHaveLength(2);
+      controller.hostDisconnected();
+    });
+
+    it('passes options.onRejection to fresh and restored actors on reconnect', () => {
+      const seen: number[] = [];
+      const controller = new BlockquoteControllerXstate(createHost(), {
+        machine: emittingMachine,
+        reconnect: 'restore',
+        options: {
+          onRejection: (_event, rejections) => {
+            seen.push(rejections[0].reasons[0].max);
+          },
+        },
+      });
+
+      controller.hostConnected();
+      controller.trigger.INC();
+      controller.trigger.INC();
+      controller.trigger.INC();
+      expect(seen).toEqual([2]);
+
+      controller.hostDisconnected();
+      controller.hostConnected();
+      controller.trigger.INC();
+      expect(seen).toEqual([2, 2]);
       controller.hostDisconnected();
     });
 

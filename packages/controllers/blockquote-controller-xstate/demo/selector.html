@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="favicon.svg" sizes="any" type="image/svg+xml" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+    <meta name="description" content="Demo Selector - blockquote-controller-xstate" />
+    <title>Selector - blockquote-controller-xstate</title>
+    <style>
+      :root {
+        font: normal medium/1.35 sans-serif;
+      }
+
+      [data-embedded] .sr-only {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      body {
+        background-color: #fff;
+        color: rgb(15, 23, 42);
+      }
+
+      .intro {
+        max-width: 32rem;
+        margin: 0 auto 1rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 class="sr-only">blockquote-controller-xstate-selector-demo</h1>
+      <p class="intro">
+        Two independent components sharing
+        <code>cartActor</code>
+        with
+        <code>BlockquoteControllerXstateSelector</code>
+        :
+      </p>
+      <xstate-cart-header></xstate-cart-header>
+      <xstate-cart-panel></xstate-cart-panel>
+    </main>
+    <script type="module" src="./entry.js"></script>
+  </body>
+</html>
