@@ -2,9 +2,12 @@ import {css} from 'lit';
 
 export const styles = css`
   :host {
-    --_mark-color: rgb(197, 197, 197);
+    --_border-color: rgb(180, 190, 203);
     display: block;
     box-sizing: border-box;
+    max-width: 28rem;
+    margin: 0 auto;
+    color: rgb(15, 23, 42);
   }
 
   :host([hidden]),
@@ -30,51 +33,60 @@ export const styles = css`
 
   p {
     font-size: 1.5rem;
-    min-width: 4.25rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    min-width: 4.5rem;
     text-align: center;
-    margin: auto;
-    padding: 0.8333em;
-    background-color: var(--_mark-color);
+    margin: 0 auto;
+    padding: 0.75em;
+    background-color: rgb(226, 232, 240);
+    border: 0.0625rem solid var(--_border-color);
   }
 
   button {
     display: inline-block;
-    min-width: 9.375rem;
+    min-width: 9.5rem;
     font: inherit;
+    font-size: 0.9375rem;
     cursor: pointer;
     white-space: nowrap;
-    border: none;
-    color: rgb(245, 245, 245);
+    border: 0.0625rem solid rgb(51, 65, 85);
+    color: rgb(248, 250, 252);
     background-color: rgb(51, 65, 85);
-    padding: 0.75em;
+    padding: 0.6rem 0.9rem;
   }
 
-  button:first-child:not(:only-child) {
-    margin-bottom: 1rem;
+  button[disabled] {
+    opacity: 0.5;
+    cursor: default;
   }
 
   div {
     display: flex;
     align-items: center;
-    max-width: 25rem;
-    padding-block: 1em;
-    padding-inline: 2em;
-    margin: auto;
-    background-color: rgb(238, 238, 238);
-    border: 0.0625rem solid var(--_mark-color);
+    padding: 1.25rem 1.5rem;
+    background-color: rgb(246, 248, 250);
+    border: 0.0625rem solid var(--_border-color);
     border-bottom: none;
+  }
+
+  div > span {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    margin-right: 1.5rem;
   }
 
   div + div {
     position: relative;
-    border-top: 0.0625rem dashed var(--_mark-color);
-    border-bottom: 0.0625rem solid var(--_mark-color);
+    padding-block: 1rem;
+    border-top: 0.0625rem dashed var(--_border-color);
+    border-bottom: 0.0625rem solid var(--_border-color);
   }
 
-  span {
-    display: flex;
-    flex-direction: column;
-    margin-right: 2rem;
+  div + div button {
+    color: rgb(15, 23, 42);
+    background-color: rgb(255, 255, 255);
   }
 
   .countdown {
@@ -83,6 +95,28 @@ export const styles = css`
     right: 1.5rem;
     transform: translateY(-50%);
     margin: 0;
+    padding: 0.25rem 0.6rem;
+    background-color: rgb(15, 23, 42);
+    color: rgb(248, 250, 252);
+    font-size: 0.8125rem;
     font-variant-numeric: tabular-nums;
+  }
+
+  div + span {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-top: 0.75rem;
+    font-size: 0.875rem;
+    color: rgb(51, 65, 85);
+  }
+
+  .limit {
+    font-weight: 600;
+    color: rgb(15, 23, 42);
+  }
+
+  .limit:empty {
+    display: none;
   }
 `;

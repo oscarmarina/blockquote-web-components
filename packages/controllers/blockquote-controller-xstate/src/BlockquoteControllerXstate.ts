@@ -139,7 +139,16 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  * ![Lit](https://img.shields.io/badge/lit-3.0.0-blue.svg)
  *
  * ### Connect XState machines with Lit
- * The BlockquoteControllerXstate is a Lit Reactive Controller that is specifically designed to facilitate an integration with XState. This controller provides the capability to subscribe to an XState actor. It also calls `onSnapshot` with every state change.
+ *
+ * This package provides two Lit Reactive Controllers depending on **who owns the actor**:
+ *
+ * - **`BlockquoteControllerXstate`** — the component **owns** the state machine: creates the
+ *   actor, starts it when the element connects, re-renders on every new snapshot, and stops it
+ *   when the element disconnects (restarting or restoring state on reconnect).
+ * - **`BlockquoteControllerXstateSelector`** *(documented below)* — the component **observes** an
+ *   existing actor owned elsewhere (a module export, `@lit/context`, or a child actor passed as a
+ *   `@property`), never starting or stopping it, and re-rendering only when the selected slice
+ *   changes.
  *
  * - [xstate v6](https://stately.ai/docs/installation)
  * - [xstate v6 - examples](https://stately.ai/docs/examples)
@@ -334,39 +343,29 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *}
  * ```
  *
- * ***`trigger`, `can` and `check`***
+ * ***Sending and inspecting events: `trigger`, `can` and `check`***
  *
- * `trigger` sends typed events generated from `schemas.events`: `trigger.INC()`,
- * `trigger.RENAME({label})`, like `send({type: 'RENAME', label})`. It has the same signatures as
- * XState v6's `actor.trigger`, with one difference: XState's belongs to one actor, while the
- * controller's is a stable proxy (`ControllerTrigger`) that always sends to the current actor.
+ * All three are generated from `schemas.events` with the same method names and payloads
+ * (`INC()`, `RENAME({label})`), and all three are **stable proxies**: you can destructure or
+ * store them safely because they always target the controller's *current* actor, even after the
+ * element disconnects and reconnects (which creates a new actor).
  *
- * That matters because a new actor is created each time the host is connected again (stopped
- * actors cannot restart). `actor.trigger` kept from the first connection would send to a stopped
- * actor, and the event would be lost; `controller.trigger` can be kept or destructured safely.
+ * | Helper | What it does | Runs transitions or effects? |
+ * | --- | --- | --- |
+ * | `trigger.X(payload)` | Sends `{type: 'X', ...payload}` to the current actor | Yes |
+ * | `can.X(payload)` | Returns `true` if a transition would accept the event right now (`snapshot.can`) | No |
+ * | `check.X(payload)` | Explains *why* an event would or wouldn't be taken (`snapshot.check`) | No |
  *
- * `can` (`ControllerCan`) has the same shape, is also a stable proxy, and returns
- * `snapshot.can(event)` for the current actor: `can.INC()`, `can.RENAME({label})`. It is `false`
- * when the transition function ignores the event (returns `undefined`) or refuses it (returns
- * `reject([...])`, below), or the actor has finished (`'stopped'`, `'done'` or `'error'`). The
- * machine still rejects invalid events: `can` only drives the UI.
+ * **Asking *before* sending: `can` and `check`**
  *
- * A `trigger` that no transition handles is ignored, and XState warns about it in development
- * builds. To handle it yourself (log it, show a message), pass `onUnhandledEvent` in `options`:
- * it receives the event and the unchanged snapshot, and replaces the warning (xstate
- * `6.0.0-beta.8`). Like the other `options`, it applies to every actor the controller creates:
+ * `can.INC()` returns `false` when no transition handles the event in the current state, when a
+ * transition function ignores it (`return undefined`) or refuses it (`return reject([...])`), or
+ * when the actor is no longer active (`'stopped'`, `'done'`, `'error'`). Use it to drive disabled
+ * states in templates; the machine itself remains responsible for refusing invalid events.
  *
- * ```ts
- * new BlockquoteControllerXstate(this, {
- *   machine: counterMachine,
- *   options: {onUnhandledEvent: (event, snapshot) => console.info('ignored', event.type)},
- * });
- * ```
- *
- * `check` (`ControllerCheck`) has the same shape and returns `snapshot.check(event)` for the
- * current actor, so the UI can say *why* an event would not be taken. A transition refuses an
- * event with typed reasons by returning `reject([...])`, declared in `schemas.rejections`
- * (xstate `6.0.0-beta.6`):
+ * When the UI also needs to explain *why* a control is disabled, declare typed rejection reasons
+ * in `schemas.rejections` (xstate `6.0.0-beta.6`), refuse the transition with `reject([...])`,
+ * and inspect it with `check`:
  *
  * ```ts
  * schemas: {
@@ -381,105 +380,146 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *
  * ```ts
  * const result = controller.check.INC();
- * // {status: 'accepted'}                      a transition would be taken (`can` is `true`)
- * // {status: 'unhandled'}                     nothing handles it, or the actor has finished
+ * // {status: 'accepted'}                      -> transition would run (`can` is `true`)
+ * // {status: 'unhandled'}                     -> nothing handles it, or actor finished
  * // {status: 'rejected' | 'partial', rejections: [{source, reasons}]}
+ * //   ('partial' means one parallel region rejected while another accepted)
  * if (result.status === 'rejected') {
  *   const [reason] = result.rejections[0].reasons; // {type: 'counter.max'; limit: number}
- *}
+ * }
  * ```
  *
- * Like `can`, `check` does not run the transition: no effects, no emitted events. `'partial'`
- * means other parallel regions accept the event.
+ * **Reacting *after* sending: `onUnhandledEvent` and `onRejection` / `'xstate.rejection'`**
  *
- * Events named like the keys JavaScript reads on its own (`then`, `toJSON`, `toString`,
- * `valueOf` and the other `Object.prototype` methods) are not on `trigger`, `can` and `check`:
- * `await`, `JSON.stringify` or a string conversion would send them. Send them with `send`.
+ * - **Unhandled events** (`status: 'unhandled'`): ignored by XState with a development warning.
+ *   Pass `onUnhandledEvent` in `options` to handle them yourself and replace the warning
+ *   (xstate `6.0.0-beta.8`):
+ *   ```ts
+ *   new BlockquoteControllerXstate(this, {
+ *     machine: counterMachine,
+ *     options: {onUnhandledEvent: (event, snapshot) => console.info('ignored', event.type)},
+ *   });
+ *   ```
+ * - **Rejected events** (`reject([...])`): pass `onRejection` in `options` or subscribe with
+ *   `controller.on('xstate.rejection', ...)` (xstate `6.0.0-beta.12`). Both receive the rejected
+ *   event and the same typed `{source, reasons}` groups as `check`. Neither `'*'` listeners nor
+ *   `dispatchEmitted` receive `'xstate.rejection'`:
+ *   ```ts
+ *   controller.on('xstate.rejection', ({event, rejections}) => {
+ *     console.info(event.type, rejections[0].reasons);
+ *   });
+ *   ```
  *
- * ***Disconnect and reconnect: `restart` or `restore`***
+ * **UI rules (`reject`) vs bug assertions (`invariants` / `ensures`)**
  *
- * A Lit element is disconnected and connected again more often than it seems: moving it in the
- * DOM, reordering a `repeat`, changing its parent. The actor is stopped on disconnect, and a
- * stopped actor cannot restart, so a new actor is created on reconnect. The `reconnect` option
- * decides what it starts from:
+ * Neither `can` nor `check` evaluates machine `invariants` or transition `ensures` (xstate
+ * `6.0.0-beta.9`, experimental). Those are assertions against programming bugs: an event that
+ * violates one still reports `'accepted'`, and sending it puts the actor into `'error'` with a
+ * `ContractViolationError` (`onError` receives it, and reconnecting creates a fresh actor).
+ * Express rules meant for the UI with `reject([...])`, which `can` and `check` do see.
  *
- * | `reconnect` | The new actor starts from |
+ * **Reserved JavaScript property names**
+ *
+ * Event names that collide with properties JavaScript inspects automatically (`then`, `toJSON`,
+ * and `Object.prototype` keys such as `toString` or `valueOf`) are omitted from `trigger`, `can`
+ * and `check` so that `await`, `JSON.stringify` or string coercion never sends an event by
+ * accident. Send events with those names using `controller.send({type: '...'})`.
+ *
+ * ***Disconnect and reconnect: `'restart'` vs `'restore'`***
+ *
+ * Lit elements disconnect and reconnect more often than it seems: moving a node in the DOM,
+ * reordering a `repeat(...)` list, or reparenting an element all trigger `disconnectedCallback`
+ * followed by `connectedCallback`.
+ *
+ * The controller stops its actor on disconnect. Because XState actors cannot restart once stopped,
+ * the controller always creates a **new actor** on reconnect. `reconnect` chooses where that new
+ * actor begins:
+ *
+ * | `reconnect` | When the element reconnects, the new actor starts from |
  * | --- | --- |
- * | `'restart'` (default) | the initial state |
- * | `'restore'` | the state the previous actor had: its persisted snapshot |
+ * | `'restart'` *(default)* | The machine's initial state |
+ * | `'restore'` | The snapshot persisted right before disconnecting (`restoreActor` from `xstate/persist`) |
  *
- * With `'restore'`, the snapshot is persisted before the actor stops
- * (`actor.getPersistedSnapshot()`) and the new actor is created from it with
- * `restoreActor(machine, snapshot)` from `xstate/persist` (the `createActor` options are reused,
- * except `input`: a restored actor resumes). It keeps:
+ * With `'restore'`, the controller calls `actor.getPersistedSnapshot()` before stopping and passes
+ * it to `restoreActor(machine, snapshot, options)`:
  *
- * - `context`, the state value and children.
- * - Pending timers, with their original deadlines: a timer that expired while disconnected fires
- *   right away.
- * - Invoked work in flight, such as a `createAsyncLogic` request: stopping aborts it, and the new
- *   actor runs it again.
- *
- * An actor that had finished (`'done'` or `'error'`) restarts, and so does one whose `machine` was
- * reassigned meanwhile. `onSnapshot` still receives the `'stopped'` snapshot on disconnect, then the
- * restored one.
+ * - **Preserves**: `context`, current state value, spawned children, and **pending timer
+ *   deadlines** (a timer that expired while disconnected fires right away).
+ * - **Re-runs invoked work in flight**: an active `createAsyncLogic` request is aborted on
+ *   disconnect (`AbortSignal`) and started again by the restored actor on reconnect.
+ * - **Reuses `options`** (`inspect`, `onUnhandledEvent`, `onRejection`, ...), except `input`
+ *   (since `context` is restored from the snapshot rather than initialized from `input`).
+ * - **Restarts cleanly when appropriate**: if the actor had already finished (`'done'` or
+ *   `'error'`), or if `controller.machine` was reassigned while disconnected, it starts fresh from
+ *   the initial state. `onSnapshot` receives the `'stopped'` snapshot on disconnect and the
+ *   restored snapshot on reconnect.
  *
  * ***Emitted events: `on` and `dispatchEmitted`***
  *
- * A machine emits events with `enq.emit(...)` to say that something happened once: the counter
- * changed, a form was submitted. Declared in `schemas.emitted`, the element's public events live
- * in the machine, typed and testable without a DOM.
+ * Machines emit one-off notifications with `enq.emit(...)` (e.g. *"counter changed"*, *"form
+ * submitted"*). Declaring them in `schemas.emitted` keeps the element's public events typed and
+ * testable inside the machine without needing a DOM.
  *
- * `dispatchEmitted: true` dispatches each emitted event on the host as a `CustomEvent`: the
- * emitted `type` is the event name and the rest is its `detail`, with `{composed: true}` (pass an
- * object to change it). The event does not bubble: listen on the element itself, or on an
- * ancestor in the capture phase (`{capture: true}`). `EmittedEventMap` types `addEventListener`:
+ * **Dispatching DOM `CustomEvent`s (`dispatchEmitted`)**
+ *
+ * Set `dispatchEmitted: true` (or pass `{bubbles, composed}`) to re-dispatch every emitted event
+ * on the host element as a `CustomEvent`:
+ *
+ * - The emitted `type` becomes the DOM event name; the remaining properties become `event.detail`.
+ * - `true` defaults to `{composed: true}` (crosses Shadow DOM boundaries, **does not bubble** —
+ *   listen directly on the element, use `{capture: true}` on an ancestor, or pass
+ *   `dispatchEmitted: {bubbles: true, composed: true}` if you want bubbling).
+ * - Merge `EmittedEventMap<typeof machine>` into `HTMLElementEventMap` to type
+ *   `addEventListener`:
  *
  * ```ts
  * declare global {
  *   interface HTMLElementEventMap extends EmittedEventMap<typeof counterMachine> {}
- *}
+ * }
  *
  * el.addEventListener('counterchange', (ev) => ev.detail.counter); // `number`
  * ```
  *
- * To handle emitted events in code, use `controller.on(type, handler)` (or `'*'`). It has the
- * signature of `actor.on`, but XState removes `actor.on` handlers when the actor stops, while
- * `controller.on` handlers keep receiving events from the actors created on reconnect.
+ * **Listening in code (`controller.on`)**
  *
- * When they are delivered:
+ * Use `controller.on(type, handler)` (or `'*'` for all emitted events, or `'xstate.rejection'`
+ * for refused transitions). It matches `actor.on` and returns `{unsubscribe}`, with one key
+ * advantage: XState clears `actor.on` listeners when an actor stops, whereas `controller.on`
+ * listeners are owned by the controller and **keep working across reconnections**.
  *
- * - After the transition is applied: `controller.snapshot` already has the new state (the host
- *   has not re-rendered yet).
- * - Not when the host is disconnected (stopping the actor does not run `exit`), nor when an actor
- *   is restored with `reconnect: 'restore'` (`entry` does not run again): moving an element in the
- *   DOM dispatches nothing.
- * - `can.X()` and `check.X()` do not emit: they only evaluate the transition.
+ * **Delivery timing and guarantees**
  *
- * Listeners run synchronously, inside the `trigger` (or `send`) that caused the event:
+ * Listeners (both `dispatchEmitted` and `controller.on`) run **synchronously** inside the
+ * `trigger` / `send` call that caused the transition:
  *
- * - `controller.snapshot` is already the new state, but the host has not re-rendered yet. To read
- *   its rendered DOM, `await el.updateComplete` first.
- * - A `trigger` called from a listener is queued: it is processed when the current event is done,
- *   so `controller.snapshot` right after it is still the current state. Its own emitted events
- *   follow, in order.
- * - A listener that throws is reported as an uncaught error. Other listeners still receive the
- *   event, and the actor keeps running.
+ * - **Snapshot is updated, DOM is not yet**: `controller.snapshot` already holds the new state,
+ *   while Lit's re-render is still pending (`await el.updateComplete` if you need to read the
+ *   updated DOM).
+ * - **No spurious events on DOM moves**: disconnecting does not run `exit` actions, and restoring
+ *   with `reconnect: 'restore'` does not re-run `entry` actions, so moving an element in the DOM
+ *   emits nothing. `can.X()` and `check.X()` never emit either.
+ * - **Re-entrant `trigger` calls are queued**: calling `controller.trigger.Y()` inside a listener
+ *   queues `Y` until the current transition finishes, delivering emitted events in order.
+ * - **Error isolation**: if a listener throws, the error is reported asynchronously as uncaught;
+ *   remaining listeners still run and the actor stays active.
  *
  * ***`controller.trigger` vs `controller.actor.trigger`***
  *
- * | | Sends to | After the host is connected again |
+ * **For templates and UI event handlers, always use `controller.trigger`.**
+ *
+ * `controller.actor.trigger` only matters in one specific case: **async work started in the
+ * component (outside the machine) when `reconnect: 'restart'` is used**.
+ *
+ * | | Targets | If the element disconnects & reconnects meanwhile |
  * | --- | --- | --- |
- * | `controller.trigger` | the current actor, looked up on each call | reaches the new actor |
- * | `controller.actor.trigger` | the actor that was current when it was read | reaches the stopped actor: the event is dropped (a warning in development builds) |
+ * | `controller.trigger` | Whichever actor is current when called | Sends to the **new** actor |
+ * | `controller.actor.trigger` | The specific actor instance that existed when read | Targets the **stopped** actor — the event is safely dropped (dev warning) |
  *
- * Use `controller.trigger` for events from the UI. For a response to a request made from the
- * component, it depends on `reconnect`:
- *
- * - `'restore'`: the new actor continues the same session, so a response that arrives after a
- *   reconnection is still valid. Use `controller.trigger`.
- * - `'restart'`: the new actor starts a new session, so the response belongs to the old one. Read
- *   `controller.actor.trigger` before the `await`: the response is dropped instead of reaching the
- *   new actor.
+ * - With **`reconnect: 'restore'`**, the new actor continues the same session, so a late response
+ *   is still welcome — use `controller.trigger`.
+ * - With **`reconnect: 'restart'`**, the new actor started a clean session, so a late response
+ *   from the previous session would corrupt it. Capture `const session = controller.actor.trigger`
+ *   *before* `await`:
  *
  * ```ts
  * // `reconnect: 'restart'`
@@ -487,34 +527,28 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *   const query = (ev.target as HTMLInputElement).value;
  *   this.search.trigger.typed({query});
  *
- *   // Bound to this session: read before the `await`
+ *   // Capture the trigger bound to THIS actor session before awaiting
  *   const session = this.search.actor.trigger;
  *   const items = await fetchSuggestions(query);
  *
- *   // Dropped if the actor that asked was stopped in the meantime.
- *   // `this.search.trigger.results({items})` would show results for `query` in the new session.
+ *   // Safely dropped if the element disconnected and restarted while fetching
  *   session.results({items});
- *}
+ * }
  * ```
  *
- * Moving the request into the machine (an invoked `createAsyncLogic`) avoids the choice: the
- * request belongs to the actor, and stopping the actor cancels it (its `AbortSignal` is aborted).
- * With `'restore'` the new actor runs it again; with `'restart'` it is gone with the old session.
+ * Moving the async request *into* the machine (via `invoke` + `createAsyncLogic`) eliminates this
+ * decision altogether — stopping the actor automatically aborts its `AbortSignal`.
  *
- * ***Machines whose input comes from a property***
+ * ***Machines whose `input` comes from a Lit property***
  *
- * The controller creates its actor with `options` in its own constructor. A controller created in
- * a class field runs before Lit applies the element's attributes and initial properties, so
- * `this.userId` would still be its default value there. Reassigning `controller.options` before
- * the host connects does not help either: the actor already exists and is started as it is.
+ * `new BlockquoteControllerXstate(...)` creates its initial actor immediately inside its
+ * constructor. If you instantiate the controller in a class field, it runs **before** Lit applies
+ * HTML attributes or initial properties (`<user-card user-id="42">`), so `this.userId` would
+ * still hold its default `''`.
  *
- * Create the controller in the first `willUpdate` instead. It runs before the first render, with
- * the properties already set, and the actor starts right away because the host is connected.
- * Until then `controller` is `undefined`, so code that can run earlier must check it.
- *
- * `input` only initializes an actor. When the property changes while the host is connected, tell
- * the running actor with an event, and update `options` for the actor created on reconnection
- * (`reconnect: 'restart'`; with `'restore'` the actor resumes and `input` is not read):
+ * Instead, create the controller lazily on the first `willUpdate`. `willUpdate` runs right before
+ * the first render with all initial properties already applied, and because the element is already
+ * connected, the actor starts immediately with no extra render:
  *
  * ```ts
  * import {html, LitElement, type PropertyValues} from 'lit';
@@ -527,12 +561,12 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *     context: types<{userId: string}>(),
  *     events: {'user.changed': types<{userId: string}>()},
  *   },
- *}).createMachine({
+ * }).createMachine({
  *   context: ({input}) => ({userId: input.userId}),
  *   on: {
  *     'user.changed': ({event}) => ({context: {userId: event.userId}}),
  *   },
- *});
+ * });
  *
  * class UserCard extends LitElement {
  *   \@property({attribute: 'user-id'}) userId = '';
@@ -542,9 +576,11 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *   override willUpdate(changed: PropertyValues<this>) {
  *     const options = {input: {userId: this.userId}};
  *     if (!this.controller) {
- *       // First update: the actor starts with the properties already set
+ *       // 1. First update: create & start the actor with initial properties ready
  *       this.controller = new BlockquoteControllerXstate(this, {machine: userMachine, options});
  *     } else if (changed.has('userId')) {
+ *       // 2. Later updates: `input` only runs at actor creation, so notify the running
+ *       //    actor via an event and keep `options` updated for future `'restart'` reconnects
  *       this.controller.trigger['user.changed']({userId: this.userId});
  *       this.controller.options = options;
  *     }
@@ -553,18 +589,17 @@ export type BlockquoteControllerXstateOptions<TMachine extends AnyStateMachine> 
  *   override render() {
  *     return html`${this.controller?.snapshot.context.userId}`;
  *   }
- *}
+ * }
  * ```
  *
- * The `else` matters: on the first update `changed.has('userId')` is also `true` when the value
- * came from an attribute, and the new actor already has it. Sending the event from `willUpdate`
- * does not cost a render: the new snapshot is rendered in the same update. If the machine loads
- * data for the id, the handler can target the loading state instead, which stops the previous
- * request and starts a new one.
+ * Why `willUpdate` with `if / else if` works best:
  *
- * `firstUpdated` also works, but it runs after the first render: that render has no controller,
- * and creating it requests a second one. `connectedCallback` (before `super.connectedCallback()`)
- * renders once too, but runs on every connection, so it needs the same check.
+ * - **Keep the `else`**: on the first update `changed.has('userId')` is also `true` when `userId`
+ *   came from an attribute, and the newly created actor already received it via `input`.
+ * - **Single render**: sending `'user.changed'` inside `willUpdate` updates the snapshot *before*
+ *   `render()` runs, costing zero extra renders.
+ * - **Why not `firstUpdated`?** `firstUpdated` runs *after* the first render, forcing an empty
+ *   render followed immediately by a second render.
  * <hr>
  */
 export class BlockquoteControllerXstate<
@@ -622,8 +657,10 @@ export class BlockquoteControllerXstate<
   readonly check: ControllerCheck<TMachine>;
   /**
    * Handles events the machine emits (`enq.emit`), like `actor.on(type, handler)`, with `'*'` for
-   * every event. Unlike `actor.on`, whose handlers are removed when the actor stops, the handler
-   * keeps receiving events from the actors created when the host is connected again.
+   * every emitted event and `'xstate.rejection'` when a transition refuses an event with
+   * `reject(...)` (`'*'` does not receive it, as in `actor.on`). Unlike `actor.on`, whose handlers
+   * are removed when the actor stops, the handler keeps receiving events from the actors created
+   * when the host is connected again.
    */
   readonly on: Actor<TMachine>['on'];
   /** `dispatchEmitted` resolved to an `EventInit`, or `undefined` when it is off. */
@@ -633,6 +670,7 @@ export class BlockquoteControllerXstate<
     handler: (event: EventObject) => void;
   }>();
   #emittedSubscription?: Subscription;
+  #rejectionSubscription?: Subscription;
   /**
    * Whether the current actor was started. Before `start()`, `stop()` would leave a snapshot that
    * still reads `'active'` on an actor that cannot start: `stopService` does nothing instead.
@@ -776,16 +814,10 @@ export class BlockquoteControllerXstate<
     }
   };
 
-  /** Delivers an event emitted by the current actor to the DOM and to `on` handlers. */
-  #onEmitted = (event: EventObject): void => {
-    if (this.#dispatchInit) {
-      const {type, ...detail} = event;
-      (this.host as unknown as EventTarget).dispatchEvent(
-        new CustomEvent(type, {...this.#dispatchInit, detail})
-      );
-    }
+  /** Delivers an event to the matching `on` handlers; `wildcard` also matches `'*'`. */
+  #notifyHandlers(event: EventObject, wildcard: boolean): void {
     for (const {type, handler} of this.#emittedHandlers) {
-      if (type === '*' || type === event.type) {
+      if ((wildcard && type === '*') || type === event.type) {
         // One failing handler does not keep the others from receiving the event
         try {
           handler(event);
@@ -796,6 +828,25 @@ export class BlockquoteControllerXstate<
         }
       }
     }
+  }
+
+  /** Delivers an event emitted by the current actor to the DOM and to `on` handlers. */
+  #onEmitted = (event: EventObject): void => {
+    if (this.#dispatchInit) {
+      const {type, ...detail} = event;
+      (this.host as unknown as EventTarget).dispatchEvent(
+        new CustomEvent(type, {...this.#dispatchInit, detail})
+      );
+    }
+    this.#notifyHandlers(event, true);
+  };
+
+  /**
+   * `actor.on('*', ...)` skips the built-in `xstate.rejection` event: listen for it by name and
+   * deliver it only to `'xstate.rejection'` handlers (not `'*'`, not `dispatchEmitted`).
+   */
+  #onRejection = (event: EventObject): void => {
+    this.#notifyHandlers(event, false);
   };
 
   /**
@@ -830,6 +881,7 @@ export class BlockquoteControllerXstate<
 
     // Before `start()`: the initial state's entry may emit
     this.#emittedSubscription = actorRef.on('*', this.#onEmitted);
+    this.#rejectionSubscription = actorRef.on('xstate.rejection', this.#onRejection);
     // New session: always notify the first snapshot.
     this.currentSnapshot = undefined;
     this.subscription = actorRef.subscribe({
@@ -875,6 +927,8 @@ export class BlockquoteControllerXstate<
     this.unsubscribe();
     this.#emittedSubscription?.unsubscribe();
     this.#emittedSubscription = undefined;
+    this.#rejectionSubscription?.unsubscribe();
+    this.#rejectionSubscription = undefined;
   }
 
   hostConnected(): void {
