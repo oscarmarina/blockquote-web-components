@@ -199,11 +199,13 @@ class ContextMeta<
     await this.host.updateComplete;
     // Await possible asynchronous completion of the host's update lifecycle
     window.queueMicrotask(() => {
-      this._contextMetaConsumer = new ContextConsumer(this.host, {
-        context: this.context,
-        subscribe: true,
-        callback: this.callback,
-      });
+      if (!this._contextMetaConsumer) {
+        this._contextMetaConsumer = new ContextConsumer(this.host, {
+          context: this.context,
+          subscribe: true,
+          callback: this.callback,
+        });
+      }
     });
   }
 }
