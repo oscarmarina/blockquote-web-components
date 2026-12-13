@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [2.34.2](https://github.com/oscarmarina/blockquote-web-components/compare/v2.34.1...v2.34.2) (2026-12-13)
+
+### Bug Fixes
+
+* **blockquote-controller-context-meta:** prevent duplicate context consumers on reconnection ([dfda12b](https://github.com/oscarmarina/blockquote-web-components/commit/dfda12b8a98cdb2e41f75728205f9228ee5a803d))
+
 ## [2.34.1](https://github.com/oscarmarina/blockquote-web-components/compare/v2.34.0...v2.34.1) (2026-12-12)
 
 ### Bug Fixes
