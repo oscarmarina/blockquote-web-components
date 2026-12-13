@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [1.5.16](https://github.com/oscarmarina/blockquote-web-components/compare/%40blockquote-web-components%2Fblockquote-controller-context-meta%401.5.15...%40blockquote-web-components%2Fblockquote-controller-context-meta%401.5.16) (2026-12-13)
+
+### Bug Fixes
+
+* **blockquote-controller-context-meta:** prevent duplicate context consumers on reconnection ([dfda12b](https://github.com/oscarmarina/blockquote-web-components/commit/dfda12b8a98cdb2e41f75728205f9228ee5a803d))
+
+
 ## [1.5.15](https://github.com/oscarmarina/blockquote-web-components/compare/%40blockquote-web-components%2Fblockquote-controller-context-meta%401.5.14...%40blockquote-web-components%2Fblockquote-controller-context-meta%401.5.15) (2026-08-15)
 
 **Note:** Version bump only for package @blockquote-web-components/blockquote-controller-context-meta
