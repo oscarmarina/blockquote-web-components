@@ -1,4 +1,4 @@
-import{d as e,o as t}from"./assets/src-CkwOyLTh.js";import"./my-section.js";import"./assets/my-heading-CzVJvVo8.js";var n=class extends t{render(){return e`
+import{d as e,o as t}from"./assets/src-DNowPk93.js";import"./my-section.js";import"./assets/my-heading-USzh2xLm.js";var n=class extends t{render(){return e`
       <my-section id="root-1">
         <my-heading>Heading level 1</my-heading>
         <my-section id="1">

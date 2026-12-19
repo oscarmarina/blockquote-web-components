@@ -1,1 +1,1 @@
-export{t as MyHeading}from"./assets/my-heading-CzVJvVo8.js";
+export{t as MyHeading}from"./assets/my-heading-USzh2xLm.js";
