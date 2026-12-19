@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.14.0](https://github.com/oscarmarina/blockquote-web-components/compare/%40blockquote-web-components%2Fblockquote-controller-xstate%402.13.1...%40blockquote-web-components%2Fblockquote-controller-xstate%402.14.0) (2026-12-19)
+
+### Features
+
+* **blockquote-controller-xstate:** xstate v6 beta.13 ([67e3dce](https://github.com/oscarmarina/blockquote-web-components/commit/67e3dce4710822dd89a702085be8cd46dfc66d2a))
+
+
 ## [2.13.1](https://github.com/oscarmarina/blockquote-web-components/compare/%40blockquote-web-components%2Fblockquote-controller-xstate%402.13.0...%40blockquote-web-components%2Fblockquote-controller-xstate%402.13.1) (2026-12-12)
 
 ### Bug Fixes
