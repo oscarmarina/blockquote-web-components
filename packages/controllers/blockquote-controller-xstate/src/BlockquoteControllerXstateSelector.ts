@@ -260,9 +260,9 @@ export class BlockquoteControllerXstateSelector<
    * Handles the events the actor emits (`enq.emit`), like `actor.on(type, handler)`, with `'*'`
    * for every emitted event and `'xstate.rejection'` (on an `Actor`) when a transition refuses an
    * event with `reject(...)` (`'*'` does not receive it, as in `actor.on`). The handlers are kept
-   * by the controller: they receive the events of the current actor while the host is connected,
-   * also after a reconnection or when the function returns a different actor. Returns a
-   * subscription to remove the handler.
+   * by the controller: they receive the events of the subscribed actor while the host is
+   * connected, also after a reconnection or when a host update switches to a different actor.
+   * Returns a subscription to remove the handler.
    */
   readonly on: ActorOf<TSource>['on'];
   readonly #emittedHandlers = new Set<{
@@ -324,8 +324,15 @@ export class BlockquoteControllerXstateSelector<
 
   /** Before each update: follows a new actor (a new property or context value). */
   hostUpdate(): void {
-    if (this.#connected && this.actor !== this.#subscribed) {
+    if (!this.#connected) {
+      return;
+    }
+    if (this.actor !== this.#subscribed) {
       this.#subscribe();
+    } else {
+      // The host is about to render: compare later snapshots with what it reads now, which may
+      // depend on host properties that changed without a new snapshot
+      this.#selected = this.value as TSelected | undefined;
     }
   }
 
@@ -368,6 +375,10 @@ export class BlockquoteControllerXstateSelector<
   /** Delivers an event emitted by the current actor to the matching `on` handlers. */
   #notifyHandlers(event: EventObject, wildcard: boolean): void {
     for (const {type, handler} of this.#emittedHandlers) {
+      // A handler may disconnect the host or change the source; an old actor's event is dropped
+      if (!this.#connected || this.actor !== this.#subscribed) {
+        break;
+      }
       if ((wildcard && type === '*') || type === event.type) {
         // One failing handler does not keep the others from receiving the event
         try {
@@ -378,6 +389,10 @@ export class BlockquoteControllerXstateSelector<
           });
         }
       }
+    }
+    // Also with no handler, or when the last one changed the source
+    if (this.#connected && this.actor !== this.#subscribed) {
+      this.#subscribe();
     }
   }
 
